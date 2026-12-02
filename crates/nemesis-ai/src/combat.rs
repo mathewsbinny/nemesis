@@ -4,11 +4,17 @@ use std::collections::BTreeMap;
 
 use nemesis_core::{AgentController, AgentRecord, DeterministicRng, SpatialProxy, WorldView};
 use nemesis_nav::{NavBackend, NavGrid2D, PathFollower};
-use nemesis_proto::{Aabb, AgentCommand, AgentId, LocomotionDomain, Vec3};
+use nemesis_proto::{
+    Aabb, AgentCommand, AgentId, CommandNodeId, EntityStateFlags, FactionId, LocomotionDomain,
+    Tick, Vec3,
+};
 
 use crate::channels::AgentIntents;
+use crate::command::{CommandGraph, MissionType, Report, ReportKind, RulesOfEngagement};
 use crate::decision::{TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
-use crate::perception::{BeliefState, SensorConfig};
+use crate::influence::InfluenceMap2D;
+use crate::perception::{BeliefState, ContactSource, SensorConfig};
+use crate::squad::{CoverQuery, CoverReservationTable, SquadPolicy};
 use crate::telemetry::{AgentTraceEvent, TelemetryLog, TelemetryMask};
 
 /// High-level tactical intentions arbitrated by Utility AI.
@@ -16,6 +22,7 @@ use crate::telemetry::{AgentTraceEvent, TelemetryLog, TelemetryMask};
 pub enum TacticalIntent {
     TakeCover,
     EngageThreat,
+    ExecuteOrder,
     InvestigateContact,
     MoveToObjective,
 }
@@ -88,7 +95,8 @@ impl PerAgentState {
 }
 
 /// First-party autonomous tactical controller combining perception, `NavGrid2D`,
-/// Utility arbitration, hierarchical task execution, cover selection, and telemetry.
+/// Utility arbitration, hierarchical task execution, spatial influence maps,
+/// recursive `CommandGraph` squad coordination, cover deconfliction, and telemetry.
 #[derive(Debug)]
 pub struct TacticalAgentManager {
     bounds: Aabb,
@@ -100,6 +108,13 @@ pub struct TacticalAgentManager {
     last_obstacle_count: usize,
     agents: BTreeMap<AgentId, PerAgentState>,
     default_objectives: BTreeMap<u32, Vec3>,
+    command_graph: CommandGraph,
+    squad_assignments: BTreeMap<u32, CommandNodeId>,
+    squad_units: Vec<CommandNodeId>,
+    squad_policy: SquadPolicy,
+    influence_maps: BTreeMap<FactionId, InfluenceMap2D>,
+    cover_reservations: CoverReservationTable,
+    last_command_tick: Option<Tick>,
     telemetry: TelemetryLog,
 }
 
@@ -122,8 +137,45 @@ impl TacticalAgentManager {
             last_obstacle_count: usize::MAX,
             agents: BTreeMap::new(),
             default_objectives: BTreeMap::new(),
+            command_graph: CommandGraph::new(),
+            squad_assignments: BTreeMap::new(),
+            squad_units: Vec::new(),
+            squad_policy: SquadPolicy::default(),
+            influence_maps: BTreeMap::new(),
+            cover_reservations: CoverReservationTable::new(2.0),
+            last_command_tick: None,
             telemetry: TelemetryLog::new(telemetry_mask),
         }
+    }
+
+    /// Creates a new squad-level `CommandNode` for `faction`.
+    pub fn create_squad(&mut self, faction: FactionId) -> CommandNodeId {
+        let id = self.command_graph.create_unit(faction, None);
+        self.squad_units.push(id);
+        self.influence_maps
+            .entry(faction)
+            .or_insert_with(|| InfluenceMap2D::new(self.bounds, (self.cell_size * 2.0).max(2.0)));
+        id
+    }
+
+    /// Assigns an agent (by `AgentId::index()`) to a squad `CommandNode`.
+    pub fn assign_agent_to_squad(&mut self, agent_index: u32, squad_id: CommandNodeId) {
+        self.squad_assignments.insert(agent_index, squad_id);
+    }
+
+    #[inline]
+    pub fn command_graph(&self) -> &CommandGraph {
+        &self.command_graph
+    }
+
+    #[inline]
+    pub fn command_graph_mut(&mut self) -> &mut CommandGraph {
+        &mut self.command_graph
+    }
+
+    #[inline]
+    pub fn cover_reservations(&self) -> &CoverReservationTable {
+        &self.cover_reservations
     }
 
     /// Assigns a patrol/navigation objective to an agent index.
@@ -144,6 +196,136 @@ impl TacticalAgentManager {
     /// Returns a read-only view of an agent's current `BeliefState` (for testing/inspection).
     pub fn belief_for(&self, agent_id: AgentId) -> Option<&BeliefState> {
         self.agents.get(&agent_id).map(|s| &s.belief)
+    }
+
+    fn step_command_layer(&mut self, world: &WorldView<'_>) {
+        if self.last_command_tick == Some(world.tick) {
+            return;
+        }
+        self.last_command_tick = Some(world.tick);
+
+        if self.squad_units.is_empty() {
+            return;
+        }
+
+        // Update subordinate alive status for any incapacitated agents before pumping messages
+        // so leader succession happens immediately even when an agent is no longer ticked.
+        let mut status_reports = Vec::new();
+        for node in self.command_graph.nodes() {
+            if let (Some(agent_id), Some(parent_id)) = (node.bound_agent, node.parent) {
+                // Find entity status if known in world components.
+                if let Some((ent_id, flags)) = self.find_entity_for_agent(agent_id, world) {
+                    let alive = flags.contains(EntityStateFlags::ALIVE)
+                        && world
+                            .components
+                            .health
+                            .get(ent_id)
+                            .is_none_or(|h| h.current > 0.0);
+                    let pos = world
+                        .components
+                        .transforms
+                        .get(ent_id)
+                        .map_or(Vec3::ZERO, |t| t.position);
+                    let hp = world
+                        .components
+                        .health
+                        .get(ent_id)
+                        .map_or(0.0, |h| (h.current / h.max.max(1.0)).clamp(0.0, 1.0));
+                    if !alive {
+                        self.cover_reservations.release(agent_id);
+                    }
+                    status_reports.push(Report {
+                        sender: node.id,
+                        recipient: parent_id,
+                        delivery_tick: world.tick,
+                        kind: ReportKind::StatusUpdate {
+                            position: pos,
+                            health_ratio: hp,
+                            alive,
+                        },
+                    });
+                }
+            }
+        }
+        for rep in status_reports {
+            self.command_graph.send_report(rep);
+        }
+
+        self.command_graph.pump_messages(world.tick);
+
+        // Refresh faction influence maps from squad SituationPictures (never ground truth).
+        for map in self.influence_maps.values_mut() {
+            map.decay(0.85);
+        }
+        for &unit_id in &self.squad_units {
+            if let Some(unit) = self.command_graph.node(unit_id)
+                && let Some(map) = self.influence_maps.get_mut(&unit.faction)
+            {
+                for sub in unit.picture.subordinates.values() {
+                    if sub.alive {
+                        map.stamp(sub.position, 8.0, 0.5, false);
+                    }
+                }
+                for contact in unit.picture.contacts.values() {
+                    map.stamp(contact.last_known_pos, 10.0, contact.threat_score, true);
+                }
+            }
+        }
+
+        // Run SquadPolicy for each squad unit.
+        let Some(nav) = self.nav_grid.as_ref() else {
+            return;
+        };
+        let unit_ids = self.squad_units.clone();
+        for unit_id in unit_ids {
+            let faction = self.command_graph.node(unit_id).map(|n| n.faction);
+            let Some(faction) = faction else {
+                continue;
+            };
+            let Some(inf_map) = self.influence_maps.get(&faction) else {
+                continue;
+            };
+            let issued = self.squad_policy.evaluate_unit(
+                unit_id,
+                world.tick,
+                &mut self.command_graph,
+                inf_map,
+                nav,
+            );
+            if self.telemetry.is_enabled(TelemetryMask::COMMAND) {
+                for ord in issued {
+                    let label = match ord.mission {
+                        MissionType::HoldPosition(_) => "HoldPosition",
+                        MissionType::MoveTo(_) => "MoveTo",
+                        MissionType::SuppressArea { .. } => "SuppressArea",
+                        MissionType::FlankTarget { .. } => "FlankTarget",
+                        MissionType::AssaultObjective(_) => "AssaultObjective",
+                    };
+                    self.telemetry.push(AgentTraceEvent::CommandOrder {
+                        tick: world.tick,
+                        order_id: ord.id,
+                        issuer: ord.issuer,
+                        recipient: ord.recipient,
+                        mission_label: label,
+                    });
+                }
+            }
+        }
+    }
+
+    fn find_entity_for_agent(
+        &self,
+        agent_id: AgentId,
+        world: &WorldView<'_>,
+    ) -> Option<(nemesis_proto::EntityId, EntityStateFlags)> {
+        // Match by deterministic slot index for active/dead entities in Phase 3.
+        let target_id = nemesis_proto::EntityId::new(agent_id.index(), 0);
+        world
+            .components
+            .flags
+            .get(target_id)
+            .copied()
+            .map(|f| (target_id, f))
     }
 
     fn ensure_nav_grid(&mut self, spatial: &SpatialProxy) {
@@ -232,9 +414,7 @@ impl AgentController for TacticalAgentManager {
         is_budgeted_replan: bool,
     ) -> AgentCommand {
         self.ensure_nav_grid(world.spatial);
-        let Some(nav) = self.nav_grid.as_ref() else {
-            return AgentIntents::default().into_command(agent.agent_id, agent.entity_id);
-        };
+        self.step_command_layer(world);
 
         let my_pos = world
             .components
@@ -246,7 +426,7 @@ impl AgentController for TacticalAgentManager {
             .factions
             .get(agent.entity_id)
             .copied()
-            .unwrap_or(nemesis_proto::FactionId(0));
+            .unwrap_or(FactionId(0));
         let domain = world
             .components
             .domains
@@ -259,15 +439,54 @@ impl AgentController for TacticalAgentManager {
             .get(agent.entity_id)
             .map_or(1.0, |h| (h.current / h.max.max(1.0)).clamp(0.0, 1.0));
 
+        // Ensure agent is attached to its assigned squad CommandNode (if any).
+        if self.command_graph.node_for_agent(agent.agent_id).is_none()
+            && let Some(&squad_id) = self.squad_assignments.get(&agent.agent_id.index())
+        {
+            self.command_graph
+                .attach_agent(agent.agent_id, my_faction, Some(squad_id));
+        }
+
+        let agent_node_id = self.command_graph.node_for_agent(agent.agent_id);
+        let parent_squad_id = agent_node_id
+            .and_then(|nid| self.command_graph.node(nid))
+            .and_then(|n| n.parent);
+        let active_order = agent_node_id
+            .and_then(|nid| self.command_graph.node(nid))
+            .and_then(|n| n.active_order);
+
+        // Collect squad-shared contacts (non-omniscient radio intel) before borrowing self.agents.
+        let shared_contacts: Vec<_> = parent_squad_id
+            .and_then(|pid| self.command_graph.node(pid))
+            .map(|p| p.picture.contacts.values().copied().collect())
+            .unwrap_or_default();
+
         let default_obj = self.default_objectives.get(&agent.agent_id.index()).copied();
         let st = self
             .agents
             .entry(agent.agent_id)
             .or_insert_with(|| PerAgentState::new(default_obj));
 
-        // 1. Update non-omniscient BeliefState.
+        // 1. Update non-omniscient BeliefState from local sensors + squad radio reports.
         st.belief
             .update(agent.entity_id, my_faction, &self.sensor, world);
+        for rep_contact in shared_contacts {
+            st.belief.ingest_report(rep_contact, world.tick);
+        }
+
+        // Report directly sensed contacts upward to parent squad CommandNode.
+        if let (Some(sender), Some(recipient)) = (agent_node_id, parent_squad_id) {
+            for rec in st.belief.contacts() {
+                if rec.source != ContactSource::Report && rec.last_sensed_tick == world.tick {
+                    self.command_graph.send_report(Report {
+                        sender,
+                        recipient,
+                        delivery_tick: world.tick.next(),
+                        kind: ReportKind::ContactSighted(*rec),
+                    });
+                }
+            }
+        }
 
         let primary = st.belief.primary_threat().copied();
         if self.telemetry.is_enabled(TelemetryMask::PERCEPTION) {
@@ -279,17 +498,36 @@ impl AgentController for TacticalAgentManager {
             });
         }
 
-        // 2. Utility Arbitration ("What" to do).
-        let recently_hit = st.belief.recently_damaged(world.tick, 45);
-        let cover_pos = primary.and_then(|p| {
-            find_cover_position(my_pos, p.last_known_pos, world.spatial, nav, domain, 25.0)
-        });
+        let Some(nav) = self.nav_grid.as_ref() else {
+            return AgentIntents::default().into_command(agent.agent_id, agent.entity_id);
+        };
 
-        let take_cover_score = if cover_pos.is_some()
-            && primary.is_some()
-            && (health_ratio < 0.70 || recently_hit)
-        {
-            0.55 + (1.0 - health_ratio) * 0.75 + if recently_hit { 0.40 } else { 0.0 }
+        // 2. Utility Arbitration ("What" to do), with deconflicted cover reservation.
+        let recently_hit = st.belief.recently_damaged(world.tick, 45);
+        let need_cover_check = primary.is_some() && (health_ratio < 0.70 || recently_hit);
+        let cover_pos = if need_cover_check {
+            primary.and_then(|p| {
+                self.cover_reservations.claim_cover(
+                    CoverQuery {
+                        agent: agent.agent_id,
+                        agent_pos: my_pos,
+                        threat_pos: p.last_known_pos,
+                        domain,
+                        search_radius: 25.0,
+                    },
+                    world.spatial,
+                    nav,
+                )
+            })
+        } else {
+            self.cover_reservations.release(agent.agent_id);
+            None
+        };
+
+        let risk_mod = active_order.map_or(0.0, |o| o.acceptable_risk * 0.25);
+        let take_cover_score = if cover_pos.is_some() && need_cover_check {
+            (0.55 + (1.0 - health_ratio) * 0.75 + if recently_hit { 0.40 } else { 0.0 } - risk_mod)
+                .max(0.0)
         } else {
             0.0
         };
@@ -298,6 +536,13 @@ impl AgentController for TacticalAgentManager {
             Some(p) if p.currently_visible => 0.75 + 0.25 * p.threat_score.min(1.0),
             _ => 0.0,
         };
+
+        let order_score = active_order.map_or(0.0, |o| match o.mission {
+            MissionType::FlankTarget { .. } => 0.90 * o.priority,
+            MissionType::SuppressArea { .. } => 0.72 * o.priority,
+            MissionType::AssaultObjective(_) | MissionType::MoveTo(_) => 0.60 * o.priority,
+            MissionType::HoldPosition(_) => 0.50 * o.priority,
+        });
 
         let investigate_score = match primary {
             Some(p) if !p.currently_visible && p.confidence > 0.2 => 0.55 * p.confidence,
@@ -316,6 +561,11 @@ impl AgentController for TacticalAgentManager {
                 intent: TacticalIntent::EngageThreat,
                 label: "EngageThreat",
                 score: engage_score,
+            },
+            UtilityScore {
+                intent: TacticalIntent::ExecuteOrder,
+                label: "ExecuteOrder",
+                score: order_score,
             },
             UtilityScore {
                 intent: TacticalIntent::InvestigateContact,
@@ -344,13 +594,20 @@ impl AgentController for TacticalAgentManager {
         // 3. Hierarchical Task Execution ("How") across orthogonal channels.
         let mut intents = AgentIntents::default();
 
-        // Aim & Engagement channels (independent of movement).
+        // Aim & Engagement channels (respecting Order ROE).
+        let roe = active_order.map_or(RulesOfEngagement::WeaponsFree, |o| o.roe);
+        let allowed_to_fire = match roe {
+            RulesOfEngagement::WeaponsFree => true,
+            RulesOfEngagement::ReturnFireOnly => recently_hit,
+            RulesOfEngagement::HoldFire => false,
+        };
+
         if let Some(threat) = primary {
             let aim_vec = (threat.last_known_pos - my_pos).normalize_or_zero();
             if aim_vec.length_sq() > 1e-6 {
                 intents.aim.aim_dir = aim_vec;
             }
-            if threat.currently_visible {
+            if threat.currently_visible && allowed_to_fire {
                 intents.engagement.fire_primary = true;
             }
         }
@@ -359,7 +616,6 @@ impl AgentController for TacticalAgentManager {
         let (target_goal, desired_speed, crouch) = match chosen_intent {
             TacticalIntent::TakeCover => (cover_pos, 5.5, true),
             TacticalIntent::EngageThreat => {
-                // Strafe/advance toward optimal engagement distance (12m) if too far.
                 let goal = primary.and_then(|p| {
                     if my_pos.distance(p.last_known_pos) > 15.0 {
                         Some(p.last_known_pos)
@@ -369,6 +625,21 @@ impl AgentController for TacticalAgentManager {
                 });
                 (goal, 3.5, false)
             }
+            TacticalIntent::ExecuteOrder => match active_order.map(|o| o.mission) {
+                Some(MissionType::FlankTarget { flank_pos, target }) => {
+                    let goal = if my_pos.distance(flank_pos) < 2.0 {
+                        Some(target)
+                    } else {
+                        Some(flank_pos)
+                    };
+                    (goal, 5.0, false)
+                }
+                Some(MissionType::SuppressArea { from_pos, .. }) => (Some(from_pos), 3.0, true),
+                Some(MissionType::AssaultObjective(pos)) => (Some(pos), 4.8, false),
+                Some(MissionType::MoveTo(pos)) => (Some(pos), 4.5, false),
+                Some(MissionType::HoldPosition(pos)) => (Some(pos), 3.5, true),
+                None => (st.objective, 4.0, false),
+            },
             TacticalIntent::InvestigateContact => (primary.map(|p| p.last_known_pos), 4.0, false),
             TacticalIntent::MoveToObjective => (st.objective, 4.5, false),
         };
@@ -398,7 +669,6 @@ impl AgentController for TacticalAgentManager {
         };
         let _ = move_task.tick(&mut ctx);
 
-        // If no threat is known, look in movement direction.
         if primary.is_none() && intents.locomotion.move_dir.length_sq() > 1e-6 {
             intents.aim.aim_dir = intents.locomotion.move_dir;
         }

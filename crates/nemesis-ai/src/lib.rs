@@ -1,14 +1,24 @@
 //! `nemesis-ai`: Non-omniscient perception, orthogonal control channels, unified Utility +
-//! Hierarchical Task decision engine, tactical combat/cover reasoning, and structured telemetry.
+//! Hierarchical Task decision engine, spatial influence maps, recursive holonic command graph,
+//! squad tactical policies, and structured telemetry.
 
 pub mod channels;
 pub mod combat;
+pub mod command;
 pub mod decision;
+pub mod influence;
 pub mod perception;
+pub mod squad;
 pub mod telemetry;
 
 pub use channels::{AgentIntents, AimChannel, EngagementChannel, LocomotionChannel};
 pub use combat::{TacticalAgentManager, TacticalIntent, find_cover_position};
+pub use command::{
+    CommandGraph, CommandNode, MissionType, Order, OrderProgress, OrderRequest, Report, ReportKind,
+    RulesOfEngagement, SituationPicture, SubordinateStatus,
+};
 pub use decision::{Brain, TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
+pub use influence::InfluenceMap2D;
 pub use perception::{BeliefState, ContactRecord, ContactSource, SensorConfig};
+pub use squad::{CoverQuery, CoverReservationTable, SquadPolicy, SquadRole};
 pub use telemetry::{AgentTraceEvent, TelemetryLog, TelemetryMask};

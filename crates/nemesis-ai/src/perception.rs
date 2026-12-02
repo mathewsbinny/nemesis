@@ -235,6 +235,29 @@ impl BeliefState {
         }
     }
 
+    /// Ingests a contact shared via squad/echelon radio report without overriding live visuals.
+    pub fn ingest_report(&mut self, mut rec: ContactRecord, current_tick: Tick) {
+        rec.currently_visible = false;
+        rec.source = ContactSource::Report;
+        rec.confidence = (rec.confidence * 0.85).clamp(0.1, 0.9);
+        if rec.last_sensed_tick.0 == 0 {
+            rec.last_sensed_tick = current_tick;
+        }
+        match self.contacts.get_mut(&rec.entity_id) {
+            Some(existing) if existing.currently_visible => {}
+            Some(existing) => {
+                if rec.last_sensed_tick > existing.last_sensed_tick
+                    || rec.confidence > existing.confidence
+                {
+                    *existing = rec;
+                }
+            }
+            None => {
+                self.contacts.insert(rec.entity_id, rec);
+            }
+        }
+    }
+
     /// Returns the highest-threat contact, tie-breaking deterministically by `EntityId`.
     pub fn primary_threat(&self) -> Option<&ContactRecord> {
         let mut best: Option<&ContactRecord> = None;

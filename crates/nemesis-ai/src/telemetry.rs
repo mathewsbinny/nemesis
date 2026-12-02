@@ -1,6 +1,6 @@
 //! Zero-cost-when-disabled structured decision and perception telemetry.
 
-use nemesis_proto::{AgentId, Tick};
+use nemesis_proto::{AgentId, CommandNodeId, OrderId, Tick};
 
 /// Bitmask controlling which telemetry categories are recorded.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Default, Debug)]
@@ -11,7 +11,9 @@ impl TelemetryMask {
     pub const PERCEPTION: Self = Self(1 << 0);
     pub const DECISION: Self = Self(1 << 1);
     pub const NAVIGATION: Self = Self(1 << 2);
-    pub const ALL: Self = Self(Self::PERCEPTION.0 | Self::DECISION.0 | Self::NAVIGATION.0);
+    pub const COMMAND: Self = Self(1 << 3);
+    pub const ALL: Self =
+        Self(Self::PERCEPTION.0 | Self::DECISION.0 | Self::NAVIGATION.0 | Self::COMMAND.0);
 
     #[inline]
     pub const fn contains(self, flag: Self) -> bool {
@@ -39,6 +41,13 @@ pub enum AgentTraceEvent {
         agent: AgentId,
         remaining_waypoints: usize,
         stuck: bool,
+    },
+    CommandOrder {
+        tick: Tick,
+        order_id: OrderId,
+        issuer: CommandNodeId,
+        recipient: CommandNodeId,
+        mission_label: &'static str,
     },
 }
 

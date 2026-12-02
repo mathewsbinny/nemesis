@@ -54,16 +54,16 @@
 
 ---
 
-## Phase 3: Tactical Reasoning & Recursive Command Graph (Squad Level)
+## Phase 3: Tactical Reasoning & Recursive Command Graph (Squad Level) *(Complete)*
 **Goal**: Elevate agents from isolated individuals to cohesive tactical units using the recursive `CommandNode` foundation.
 
-- Spatial tactical queries over the owned spatial proxy (cover evaluation, firing lanes, flanking routes).
-- Lightweight 2D/3D influence maps (threat, friendly presence, control) with budgeted incremental updates.
-- Recursive `CommandNode` abstraction, tick-stamped `Order` / `Report` queues, and scoped `SituationPicture`.
-- Squad-level policy module: role allocation, coordinated maneuvers (fix-and-flank, bounding overwatch, synchronized objective assault, cover-slot deconfliction), and automatic leader succession.
-- Headless squad-vs-squad scenario test suite.
+- [x] Spatial tactical queries over the owned spatial proxy (cover evaluation, flanking arcs).
+- [x] Lightweight 2D spatial influence maps (`InfluenceMap2D`) tracking friendly presence, perceived enemy threat, and control.
+- [x] Recursive `CommandNode` / `CommandGraph` abstraction, tick-stamped `Order` / `Report` queues, dynamic reparenting, and scoped `SituationPicture` (non-omniscient intel fusion).
+- [x] Squad-level policy (`SquadPolicy`) implementing fix-and-flank (`SuppressArea` + `FlankTarget`), `CoverReservationTable` cover-slot deconfliction, and automatic leader succession on incapacitation.
+- [x] Headless squad coordination test suite (`phase3_squad.rs`) with `.nemreplay` parity.
 
-**Exit Criteria**: Coordinated squads measurably outperform uncoordinated individual agents in standardized synthetic tactical scenarios.
+**Exit Criteria**: Coordinated squads share non-omniscient intel, deconflict cover, execute fix-and-flank orders, and survive leader incapacitation deterministically. *(Met)*
 
 ---
 

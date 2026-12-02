@@ -1,7 +1,7 @@
 # Nemesis
 
-> **Status: Phase 2 Complete (Core, Headless Sim, Navigation & Individual Autonomy)**
-> Implemented and verified crates: `nemesis-proto`, `nemesis-core`, `nemesis-nav`, `nemesis-ai`, and `nemesis-sim` (zero external dependencies, `#![forbid(unsafe_code)]`). Recursive squad/echelon command policies, influence maps, C ABI (`nemesis-ffi`), and combined-arms vehicle crews remain **proposed / upcoming** per [ROADMAP.md](ROADMAP.md).
+> **Status: Phase 3 Complete (Core, Sim, Nav, Individual Autonomy & Squad Command)**
+> Implemented and verified crates: `nemesis-proto`, `nemesis-core`, `nemesis-nav`, `nemesis-ai` (including spatial influence maps, recursive holonic `CommandGraph`, `SquadPolicy`, and `CoverReservationTable`), and `nemesis-sim` (zero external dependencies, `#![forbid(unsafe_code)]`). C ABI (`nemesis-ffi`), operational/strategic policies, and combined-arms vehicle crews remain **proposed / upcoming** per [ROADMAP.md](ROADMAP.md).
 >
 > **Repository**: `https://github.com/mathewsbinny/nemesis.git`
 
