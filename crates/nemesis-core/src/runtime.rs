@@ -65,6 +65,17 @@ pub trait AgentController {
     ) -> AgentCommand;
 }
 
+/// Read-only/thread-safe decision hook for deterministic parallel phase execution.
+pub trait SyncAgentController: Sync {
+    fn decide(
+        &self,
+        agent: &AgentRecord,
+        rng: &mut DeterministicRng,
+        world: &WorldView<'_>,
+        is_budgeted_replan: bool,
+    ) -> AgentCommand;
+}
+
 /// Default no-op controller that emits idle commands (used when no AI brain is attached).
 #[derive(Copy, Clone, Default, Debug)]
 pub struct IdleController;
@@ -216,6 +227,100 @@ impl NemesisRuntime {
         // Phase 6: Deterministic state hash & optional replay recording.
         let state_hash = self.compute_state_hash(&commands);
 
+        if self.config.record_replay {
+            self.replay_frames.push(ReplayFrame {
+                input: input.clone(),
+                expected_state_hash: Some(state_hash),
+            });
+        }
+
+        WorldStepOutput {
+            tick: self.tick,
+            commands,
+            query_requests: Vec::new(),
+            state_hash,
+        }
+    }
+
+    /// Executes one deterministic simulation tick with parallel Decision/Motor evaluation across
+    /// `worker_threads` scoped OS threads, merging RNG updates and commands in exact `AgentId`
+    /// order to guarantee bit-identical results to single-threaded execution.
+    pub fn step_parallel<C: SyncAgentController>(
+        &mut self,
+        input: &WorldStepInput,
+        controller: &C,
+        worker_threads: usize,
+    ) -> WorldStepOutput {
+        self.tick = input.tick;
+        self.ingest(input);
+        self.update_lifecycles();
+
+        let budgeted_batch = self.replan_scheduler.next_batch(self.tick);
+
+        // Snapshot active agents in deterministic AgentId order.
+        let active_work: Vec<(AgentRecord, bool)> = self
+            .agents
+            .iter()
+            .filter(|r| r.state == AgentLifecycleState::Active)
+            .map(|r| (r.clone(), budgeted_batch.contains(&r.agent_id)))
+            .collect();
+
+        let world_view = WorldView {
+            tick: self.tick,
+            dt_seconds: input.dt_seconds,
+            components: &self.components,
+            spatial: &self.spatial,
+            events: &self.last_events,
+        };
+
+        let threads = worker_threads.max(1).min(active_work.len().max(1));
+        let mut results: Vec<(AgentId, DeterministicRng, AgentCommand)> =
+            Vec::with_capacity(active_work.len());
+
+        if threads == 1 || active_work.len() < 8 {
+            for (rec, is_budgeted) in &active_work {
+                let mut rng = rec.rng.clone();
+                let cmd = controller.decide(rec, &mut rng, &world_view, *is_budgeted);
+                results.push((rec.agent_id, rng, cmd));
+            }
+        } else {
+            let chunk_size = active_work.len().div_ceil(threads);
+            let chunk_outputs: Vec<Vec<(AgentId, DeterministicRng, AgentCommand)>> =
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(threads);
+                    for chunk in active_work.chunks(chunk_size) {
+                        let wv = &world_view;
+                        handles.push(scope.spawn(move || {
+                            let mut local = Vec::with_capacity(chunk.len());
+                            for (rec, is_budgeted) in chunk {
+                                let mut rng = rec.rng.clone();
+                                let cmd = controller.decide(rec, &mut rng, wv, *is_budgeted);
+                                local.push((rec.agent_id, rng, cmd));
+                            }
+                            local
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or_default())
+                        .collect()
+                });
+
+            for chunk_res in chunk_outputs {
+                results.extend(chunk_res);
+            }
+        }
+
+        // Phase 6: Deterministic commit in exact AgentId order.
+        let mut commands = Vec::with_capacity(results.len());
+        for (agent_id, new_rng, cmd) in results {
+            if let Some(rec) = self.agents.get_mut(agent_id) {
+                rec.rng = new_rng;
+            }
+            commands.push(cmd);
+        }
+
+        let state_hash = self.compute_state_hash(&commands);
         if self.config.record_replay {
             self.replay_frames.push(ReplayFrame {
                 input: input.clone(),

@@ -11,8 +11,8 @@ pub mod storage;
 pub use lifecycle::{AgentLifecycleState, AgentRecord, AgentRegistry, AiLodTier};
 pub use rng::{DeterministicRng, RngDomain};
 pub use runtime::{
-    AgentController, Health, IdleController, NemesisRuntime, RuntimeConfig, WorldComponents,
-    WorldView,
+    AgentController, Health, IdleController, NemesisRuntime, RuntimeConfig, SyncAgentController,
+    WorldComponents, WorldView,
 };
 pub use scheduler::{BudgetedScheduler, WorkBudget};
 pub use spatial::{ObstacleVolume, SpatialProxy};
