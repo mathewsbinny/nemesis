@@ -6,8 +6,9 @@
 
 use core::slice;
 
-use nemesis_ai::{SensorConfig, TacticalAgentManager, TelemetryMask};
+use nemesis_ai::{SensorConfig, TacticalAgentManager, TelemetryMask, ZoneObjective};
 use nemesis_core::{NemesisRuntime, RuntimeConfig, WorkBudget};
+use nemesis_nav::{PolyFlags, PolyId};
 use nemesis_proto::{
     Aabb, AgentCommand, CURRENT_PROTOCOL_VERSION, CommandNodeId, EntityId, EntitySpawn,
     EntityStateFlags, EntityUpdate, FactionId, HostCapabilities, LocomotionDomain, ObstacleDelta,
@@ -195,6 +196,24 @@ pub struct NemesisStepOutput {
     pub _pad: u32,
 }
 
+/// 3D debug line primitive for live in-engine playtest visualization.
+#[repr(C)]
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct NemesisDebugLine {
+    pub start: NemesisVec3,
+    pub end: NemesisVec3,
+    pub color_rgba: u32,
+}
+
+/// 3D debug sphere primitive for live in-engine playtest visualization.
+#[repr(C)]
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct NemesisDebugSphere {
+    pub center: NemesisVec3,
+    pub radius: f32,
+    pub color_rgba: u32,
+}
+
 /// Opaque handle owning a `NemesisRuntime` + `TacticalAgentManager` + reusable FFI output buffers.
 #[derive(Debug)]
 pub struct NemesisWorld {
@@ -202,6 +221,8 @@ pub struct NemesisWorld {
     manager: TacticalAgentManager,
     last_commands: Vec<NemesisAgentCommand>,
     last_export_buf: Vec<u8>,
+    last_debug_lines: Vec<NemesisDebugLine>,
+    last_debug_spheres: Vec<NemesisDebugSphere>,
 }
 
 /// Returns the packed C ABI version `(major << 16) | minor`.
@@ -271,6 +292,8 @@ pub unsafe extern "C" fn nemesis_world_create(
         manager,
         last_commands: Vec::new(),
         last_export_buf: Vec::new(),
+        last_debug_lines: Vec::new(),
+        last_debug_spheres: Vec::new(),
     });
     // SAFETY: Caller guarantees `out_world` is non-null and writable.
     unsafe {
@@ -351,6 +374,254 @@ pub unsafe extern "C" fn nemesis_world_assign_squad(
     let w = unsafe { &mut *world };
     w.manager
         .assign_agent_to_squad(agent_index, CommandNodeId::from_raw(squad_id_raw));
+    NemesisStatus::Ok
+}
+
+/// Creates a theatre-level Strategic Commander `CommandNode` for `faction_id`.
+///
+/// # Safety
+/// `world` and `out_commander_id` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_create_commander(
+    world: *mut NemesisWorld,
+    faction_id: u16,
+    out_commander_id: *mut u64,
+) -> NemesisStatus {
+    if world.is_null() || out_commander_id.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees valid non-null pointers.
+    let w = unsafe { &mut *world };
+    let id = w.manager.create_commander(FactionId(faction_id));
+    // SAFETY: Caller guarantees writable pointer.
+    unsafe {
+        *out_commander_id = id.to_raw();
+    }
+    NemesisStatus::Ok
+}
+
+/// Creates a Platoon `CommandNode`, optionally parented to `parent_commander_id` (pass `u64::MAX` for none).
+///
+/// # Safety
+/// `world` and `out_platoon_id` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_create_platoon(
+    world: *mut NemesisWorld,
+    faction_id: u16,
+    parent_commander_id: u64,
+    out_platoon_id: *mut u64,
+) -> NemesisStatus {
+    if world.is_null() || out_platoon_id.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees valid non-null pointers.
+    let w = unsafe { &mut *world };
+    let parent = (parent_commander_id != u64::MAX).then(|| CommandNodeId::from_raw(parent_commander_id));
+    let id = w.manager.create_platoon(FactionId(faction_id), parent);
+    // SAFETY: Caller guarantees writable pointer.
+    unsafe {
+        *out_platoon_id = id.to_raw();
+    }
+    NemesisStatus::Ok
+}
+
+/// Creates a Squad `CommandNode` parented under `parent_id` (pass `u64::MAX` for standalone).
+///
+/// # Safety
+/// `world` and `out_squad_id` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_create_squad_under(
+    world: *mut NemesisWorld,
+    faction_id: u16,
+    parent_id: u64,
+    out_squad_id: *mut u64,
+) -> NemesisStatus {
+    if world.is_null() || out_squad_id.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees valid non-null pointers.
+    let w = unsafe { &mut *world };
+    let parent = (parent_id != u64::MAX).then(|| CommandNodeId::from_raw(parent_id));
+    let id = w.manager.create_squad_under(FactionId(faction_id), parent);
+    // SAFETY: Caller guarantees writable pointer.
+    unsafe {
+        *out_squad_id = id.to_raw();
+    }
+    NemesisStatus::Ok
+}
+
+/// Inserts or updates a strategic `ZoneObjective` tracked by theatre commanders.
+///
+/// # Safety
+/// `world` must be a valid non-null pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_upsert_zone(
+    world: *mut NemesisWorld,
+    zone_id: u32,
+    position: NemesisVec3,
+    has_owner: u8,
+    owner_faction: u16,
+    strategic_value: f32,
+    contested: u8,
+) -> NemesisStatus {
+    if world.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees valid non-null pointer.
+    let w = unsafe { &mut *world };
+    w.manager.upsert_zone_objective(ZoneObjective {
+        zone_id: ZoneId(zone_id),
+        position: position.into(),
+        owner: (has_owner != 0).then_some(FactionId(owner_faction)),
+        strategic_value,
+        contested: contested != 0,
+    });
+    NemesisStatus::Ok
+}
+
+/// Uploads a convex 3D polygon to the world's `NavMesh` (activates 3D NavMesh navigation).
+///
+/// # Safety
+/// `world` must be non-null; `vertices` must point to `vertices_len` (>= 3) initialized `NemesisVec3`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_navmesh_add_poly(
+    world: *mut NemesisWorld,
+    poly_id: u32,
+    vertices: *const NemesisVec3,
+    vertices_len: u32,
+    flags: u32,
+) -> NemesisStatus {
+    if world.is_null() || vertices.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    if vertices_len < 3 {
+        return NemesisStatus::InvalidArgument;
+    }
+    // SAFETY: Caller guarantees valid pointers and vertex count.
+    let w = unsafe { &mut *world };
+    let verts: Vec<Vec3> = unsafe { slice::from_raw_parts(vertices, vertices_len as usize) }
+        .iter()
+        .map(|&v| v.into())
+        .collect();
+    w.manager
+        .navmesh_or_create_mut()
+        .add_polygon(PolyId(poly_id), verts, PolyFlags(flags));
+    NemesisStatus::Ok
+}
+
+/// Connects two 3D `NavMesh` polygons across a shared portal midpoint.
+///
+/// # Safety
+/// `world` must be a valid non-null pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_navmesh_connect(
+    world: *mut NemesisWorld,
+    poly_a: u32,
+    poly_b: u32,
+    portal_midpoint: NemesisVec3,
+    cost_multiplier: f32,
+) -> NemesisStatus {
+    if world.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees valid non-null pointer.
+    let w = unsafe { &mut *world };
+    w.manager.navmesh_or_create_mut().connect_portals(
+        PolyId(poly_a),
+        PolyId(poly_b),
+        portal_midpoint.into(),
+        cost_multiplier,
+    );
+    NemesisStatus::Ok
+}
+
+/// Updates traversal flags on a 3D `NavMesh` polygon (e.g., disabling a destroyed bridge).
+///
+/// # Safety
+/// `world` must be a valid non-null pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_navmesh_set_flags(
+    world: *mut NemesisWorld,
+    poly_id: u32,
+    flags: u32,
+) -> NemesisStatus {
+    if world.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees valid non-null pointer.
+    let w = unsafe { &mut *world };
+    w.manager
+        .navmesh_or_create_mut()
+        .set_polygon_flags(PolyId(poly_id), PolyFlags(flags));
+    NemesisStatus::Ok
+}
+
+/// Enables or disables live debug draw generation for in-engine playtest overlays.
+///
+/// # Safety
+/// `world` must be a valid non-null pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_set_debug_draw(
+    world: *mut NemesisWorld,
+    enabled: u8,
+) -> NemesisStatus {
+    if world.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees valid non-null pointer.
+    let w = unsafe { &mut *world };
+    w.manager.set_debug_draw_enabled(enabled != 0);
+    NemesisStatus::Ok
+}
+
+/// Retrieves the debug draw lines and spheres emitted during the most recent `nemesis_world_step`.
+///
+/// # Safety
+/// All output pointers must be valid non-null writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_get_debug_draw(
+    world: *mut NemesisWorld,
+    out_lines: *mut *const NemesisDebugLine,
+    out_lines_len: *mut u32,
+    out_spheres: *mut *const NemesisDebugSphere,
+    out_spheres_len: *mut u32,
+) -> NemesisStatus {
+    if world.is_null()
+        || out_lines.is_null()
+        || out_lines_len.is_null()
+        || out_spheres.is_null()
+        || out_spheres_len.is_null()
+    {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees valid non-null pointers.
+    let w = unsafe { &mut *world };
+    w.last_debug_lines.clear();
+    w.last_debug_lines
+        .extend(w.manager.debug_draw().lines.iter().map(|l| NemesisDebugLine {
+            start: l.start.into(),
+            end: l.end.into(),
+            color_rgba: l.color_rgba,
+        }));
+    w.last_debug_spheres.clear();
+    w.last_debug_spheres.extend(
+        w.manager
+            .debug_draw()
+            .spheres
+            .iter()
+            .map(|s| NemesisDebugSphere {
+                center: s.center.into(),
+                radius: s.radius,
+                color_rgba: s.color_rgba,
+            }),
+    );
+    // SAFETY: Caller guarantees writable output pointers.
+    unsafe {
+        *out_lines = w.last_debug_lines.as_ptr();
+        *out_lines_len = w.last_debug_lines.len() as u32;
+        *out_spheres = w.last_debug_spheres.as_ptr();
+        *out_spheres_len = w.last_debug_spheres.len() as u32;
+    }
     NemesisStatus::Ok
 }
 
@@ -907,6 +1178,209 @@ mod tests {
             NemesisStatus::Ok
         );
         assert!(rep_len > 16);
+
+        // SAFETY: Destroys valid handle once.
+        unsafe { nemesis_world_destroy(world) };
+    }
+
+    #[test]
+    fn c_abi_phase8_3d_navmesh_echelons_and_debug_draw() {
+        let cfg = NemesisWorldConfig {
+            abi_version: nemesis_abi_version(),
+            struct_size: core::mem::size_of::<NemesisWorldConfig>() as u32,
+            seed: 808,
+            bounds_min: NemesisVec3 {
+                x: -30.0,
+                y: -30.0,
+                z: -1.0,
+            },
+            bounds_max: NemesisVec3 {
+                x: 30.0,
+                y: 30.0,
+                z: 10.0,
+            },
+            nav_cell_size: 1.0,
+            agent_radius: 0.5,
+            plane_z: 0.0,
+            replan_budget_per_tick: 8,
+            provides_spatial_proxy: 1,
+            supports_dynamic_obstacles: 1,
+            record_replay: 0,
+            _reserved: 0,
+        };
+
+        let mut world: *mut NemesisWorld = ptr::null_mut();
+        // SAFETY: Valid pointers.
+        assert_eq!(
+            unsafe { nemesis_world_create(&cfg, &mut world) },
+            NemesisStatus::Ok
+        );
+
+        // Upload a 2-polygon 3D NavMesh connected across a portal.
+        let poly1 = [
+            NemesisVec3 { x: -20.0, y: -5.0, z: 0.0 },
+            NemesisVec3 { x: 0.0, y: -5.0, z: 0.0 },
+            NemesisVec3 { x: 0.0, y: 5.0, z: 0.0 },
+            NemesisVec3 { x: -20.0, y: 5.0, z: 0.0 },
+        ];
+        let poly2 = [
+            NemesisVec3 { x: 0.0, y: -5.0, z: 0.0 },
+            NemesisVec3 { x: 20.0, y: -5.0, z: 0.0 },
+            NemesisVec3 { x: 20.0, y: 5.0, z: 0.0 },
+            NemesisVec3 { x: 0.0, y: 5.0, z: 0.0 },
+        ];
+        // SAFETY: Valid pointers and vertex arrays.
+        assert_eq!(
+            unsafe {
+                nemesis_world_navmesh_add_poly(world, 1, poly1.as_ptr(), 4, PolyFlags::WALKABLE.0)
+            },
+            NemesisStatus::Ok
+        );
+        // SAFETY: Valid pointers and vertex arrays.
+        assert_eq!(
+            unsafe {
+                nemesis_world_navmesh_add_poly(world, 2, poly2.as_ptr(), 4, PolyFlags::WALKABLE.0)
+            },
+            NemesisStatus::Ok
+        );
+        // SAFETY: Valid pointer.
+        assert_eq!(
+            unsafe {
+                nemesis_world_navmesh_connect(
+                    world,
+                    1,
+                    2,
+                    NemesisVec3 { x: 0.0, y: 0.0, z: 0.0 },
+                    1.0,
+                )
+            },
+            NemesisStatus::Ok
+        );
+
+        // Build Commander -> Platoon -> Squad -> Agent hierarchy + ZoneObjective + DebugDraw.
+        let mut cmd_id = 0u64;
+        let mut plt_id = 0u64;
+        let mut sq_id = 0u64;
+        // SAFETY: Valid pointers.
+        assert_eq!(
+            unsafe { nemesis_world_create_commander(world, 1, &mut cmd_id) },
+            NemesisStatus::Ok
+        );
+        // SAFETY: Valid pointers.
+        assert_eq!(
+            unsafe { nemesis_world_create_platoon(world, 1, cmd_id, &mut plt_id) },
+            NemesisStatus::Ok
+        );
+        // SAFETY: Valid pointers.
+        assert_eq!(
+            unsafe { nemesis_world_create_squad_under(world, 1, plt_id, &mut sq_id) },
+            NemesisStatus::Ok
+        );
+        // SAFETY: Valid pointer.
+        assert_eq!(
+            unsafe { nemesis_world_assign_squad(world, 0, sq_id) },
+            NemesisStatus::Ok
+        );
+        // SAFETY: Valid pointer.
+        assert_eq!(
+            unsafe {
+                nemesis_world_upsert_zone(
+                    world,
+                    1,
+                    NemesisVec3 { x: 15.0, y: 0.0, z: 0.0 },
+                    0,
+                    0,
+                    1.0,
+                    0,
+                )
+            },
+            NemesisStatus::Ok
+        );
+        // SAFETY: Valid pointer.
+        assert_eq!(
+            unsafe {
+                nemesis_world_set_objective(world, 0, NemesisVec3 { x: 15.0, y: 0.0, z: 0.0 })
+            },
+            NemesisStatus::Ok
+        );
+        // SAFETY: Valid pointer.
+        assert_eq!(
+            unsafe { nemesis_world_set_debug_draw(world, 1) },
+            NemesisStatus::Ok
+        );
+
+        let spawn = NemesisEntitySpawn {
+            entity_id_raw: EntityId::new(0, 0).to_raw(),
+            faction_id: 1,
+            locomotion_domain: LocomotionDomain::Foot as u8,
+            autonomous: 1,
+            position: NemesisVec3 { x: -10.0, y: 0.0, z: 0.0 },
+            yaw_rad: 0.0,
+            pitch_rad: 0.0,
+            velocity: NemesisVec3::default(),
+            health: 100.0,
+            max_health: 100.0,
+            flags: EntityStateFlags::ALIVE.0,
+        };
+        let step_in = NemesisStepInput {
+            struct_size: core::mem::size_of::<NemesisStepInput>() as u32,
+            _pad: 0,
+            tick: 1,
+            dt_seconds: 1.0 / 30.0,
+            spawns_len: 1,
+            spawns: &spawn,
+            updates_len: 0,
+            _pad2: 0,
+            updates: ptr::null(),
+            despawns_len: 0,
+            _pad3: 0,
+            despawns: ptr::null(),
+            obstacle_deltas_len: 0,
+            _pad4: 0,
+            obstacle_deltas: ptr::null(),
+            events_len: 0,
+            _pad5: 0,
+            events: ptr::null(),
+        };
+        let mut out = NemesisStepOutput {
+            tick: 0,
+            state_hash: 0,
+            commands: ptr::null(),
+            commands_len: 0,
+            _pad: 0,
+        };
+        // SAFETY: Valid pointers.
+        assert_eq!(
+            unsafe { nemesis_world_step(world, &step_in, &mut out) },
+            NemesisStatus::Ok
+        );
+        assert_eq!(out.commands_len, 1);
+
+        let mut lines: *const NemesisDebugLine = ptr::null();
+        let mut lines_len = 0u32;
+        let mut spheres: *const NemesisDebugSphere = ptr::null();
+        let mut spheres_len = 0u32;
+        // SAFETY: Valid pointers.
+        assert_eq!(
+            unsafe {
+                nemesis_world_get_debug_draw(
+                    world,
+                    &mut lines,
+                    &mut lines_len,
+                    &mut spheres,
+                    &mut spheres_len,
+                )
+            },
+            NemesisStatus::Ok
+        );
+        assert!(lines_len >= 1, "expected at least one debug goal line");
+
+        // Disable polygon 2 dynamically and verify clean status.
+        // SAFETY: Valid pointer.
+        assert_eq!(
+            unsafe { nemesis_world_navmesh_set_flags(world, 2, PolyFlags::DISABLED.0) },
+            NemesisStatus::Ok
+        );
 
         // SAFETY: Destroys valid handle once.
         unsafe { nemesis_world_destroy(world) };

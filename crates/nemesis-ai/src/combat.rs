@@ -3,20 +3,21 @@
 use std::collections::BTreeMap;
 
 use nemesis_core::{AgentController, AgentRecord, DeterministicRng, SpatialProxy, WorldView};
-use nemesis_nav::{NavBackend, NavGrid2D, PathFollower};
+use nemesis_nav::{NavBackend, NavGrid2D, NavMesh, PathFollower};
 use nemesis_proto::{
     Aabb, AgentCommand, AgentId, CommandNodeId, EntityStateFlags, FactionId, LocomotionDomain,
-    Tick, Vec3,
+    Tick, Vec3, ZoneId,
 };
 
 use crate::channels::AgentIntents;
 use crate::command::{CommandGraph, MissionType, Report, ReportKind, RulesOfEngagement};
 use crate::decision::{TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
 use crate::influence::InfluenceMap2D;
-use crate::learning::{MemoryError, TacticalBandit, TacticalMemory};
+use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
 use crate::perception::{BeliefState, ContactSource, SensorConfig};
 use crate::squad::{CoverQuery, CoverReservationTable, SquadPolicy};
-use crate::telemetry::{AgentTraceEvent, TelemetryLog, TelemetryMask};
+use crate::strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective};
+use crate::telemetry::{AgentTraceEvent, DebugDrawBuffer, TelemetryLog, TelemetryMask};
 
 /// High-level tactical intentions arbitrated by Utility AI.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -106,19 +107,27 @@ pub struct TacticalAgentManager {
     plane_z: f32,
     sensor: SensorConfig,
     nav_grid: Option<NavGrid2D>,
+    nav_mesh: Option<NavMesh>,
     last_obstacle_count: usize,
     agents: BTreeMap<AgentId, PerAgentState>,
     default_objectives: BTreeMap<u32, Vec3>,
     command_graph: CommandGraph,
     squad_assignments: BTreeMap<u32, CommandNodeId>,
+    commander_units: Vec<CommandNodeId>,
+    platoon_units: Vec<CommandNodeId>,
     squad_units: Vec<CommandNodeId>,
+    zone_objectives: BTreeMap<ZoneId, ZoneObjective>,
+    strategic_policy: StrategicCommanderPolicy,
+    platoon_policy: PlatoonPolicy,
     squad_policy: SquadPolicy,
     influence_maps: BTreeMap<FactionId, InfluenceMap2D>,
     tactical_memories: BTreeMap<FactionId, TacticalMemory>,
     tactical_bandits: BTreeMap<FactionId, TacticalBandit>,
+    opponent_models: BTreeMap<FactionId, OpponentModel>,
     cover_reservations: CoverReservationTable,
     last_command_tick: Option<Tick>,
     telemetry: TelemetryLog,
+    debug_draw: DebugDrawBuffer,
 }
 
 impl TacticalAgentManager {
@@ -137,20 +146,94 @@ impl TacticalAgentManager {
             plane_z,
             sensor,
             nav_grid: None,
+            nav_mesh: None,
             last_obstacle_count: usize::MAX,
             agents: BTreeMap::new(),
             default_objectives: BTreeMap::new(),
             command_graph: CommandGraph::new(),
             squad_assignments: BTreeMap::new(),
+            commander_units: Vec::new(),
+            platoon_units: Vec::new(),
             squad_units: Vec::new(),
+            zone_objectives: BTreeMap::new(),
+            strategic_policy: StrategicCommanderPolicy::default(),
+            platoon_policy: PlatoonPolicy::default(),
             squad_policy: SquadPolicy::default(),
             influence_maps: BTreeMap::new(),
             tactical_memories: BTreeMap::new(),
             tactical_bandits: BTreeMap::new(),
+            opponent_models: BTreeMap::new(),
             cover_reservations: CoverReservationTable::new(2.0),
             last_command_tick: None,
             telemetry: TelemetryLog::new(telemetry_mask),
+            debug_draw: DebugDrawBuffer::default(),
         }
+    }
+
+    /// Enables or disables live debug draw primitive generation for in-engine visualization.
+    pub fn set_debug_draw_enabled(&mut self, enabled: bool) {
+        self.debug_draw.enabled = enabled;
+        if !enabled {
+            self.debug_draw.clear();
+        }
+    }
+
+    #[inline]
+    pub fn debug_draw(&self) -> &DebugDrawBuffer {
+        &self.debug_draw
+    }
+
+    /// Attaches or replaces an optional 3D `NavMesh` backend (used in preference to `NavGrid2D`).
+    pub fn set_navmesh(&mut self, mesh: NavMesh) {
+        self.nav_mesh = Some(mesh);
+    }
+
+    /// Returns a mutable reference to the optional 3D `NavMesh`, creating an empty one if needed.
+    pub fn navmesh_or_create_mut(&mut self) -> &mut NavMesh {
+        self.nav_mesh.get_or_insert_with(|| NavMesh::new(2.0))
+    }
+
+    /// Creates a theatre-level Strategic Commander `CommandNode` for `faction`.
+    pub fn create_commander(&mut self, faction: FactionId) -> CommandNodeId {
+        let id = self.command_graph.create_unit(faction, None);
+        self.commander_units.push(id);
+        self.influence_maps
+            .entry(faction)
+            .or_insert_with(|| InfluenceMap2D::new(self.bounds, (self.cell_size * 2.0).max(2.0)));
+        id
+    }
+
+    /// Creates an operational Platoon `CommandNode`, optionally attached under a Commander.
+    pub fn create_platoon(
+        &mut self,
+        faction: FactionId,
+        parent: Option<CommandNodeId>,
+    ) -> CommandNodeId {
+        let id = self.command_graph.create_unit(faction, parent);
+        self.platoon_units.push(id);
+        self.influence_maps
+            .entry(faction)
+            .or_insert_with(|| InfluenceMap2D::new(self.bounds, (self.cell_size * 2.0).max(2.0)));
+        id
+    }
+
+    /// Creates a squad `CommandNode`, optionally attached under a Platoon or Commander.
+    pub fn create_squad_under(
+        &mut self,
+        faction: FactionId,
+        parent: Option<CommandNodeId>,
+    ) -> CommandNodeId {
+        let id = self.command_graph.create_unit(faction, parent);
+        self.squad_units.push(id);
+        self.influence_maps
+            .entry(faction)
+            .or_insert_with(|| InfluenceMap2D::new(self.bounds, (self.cell_size * 2.0).max(2.0)));
+        id
+    }
+
+    /// Inserts or updates a strategic `ZoneObjective` tracked by theatre commanders.
+    pub fn upsert_zone_objective(&mut self, zone: ZoneObjective) {
+        self.zone_objectives.insert(zone.zone_id, zone);
     }
 
     /// Exports learned spatial kill-zone memory for `faction` as versioned bytes.
@@ -238,29 +321,53 @@ impl TacticalAgentManager {
             return;
         }
         self.last_command_tick = Some(world.tick);
+        self.debug_draw.clear();
 
-        // Online kill-zone learning: record incoming combat damage into the victim faction's
-        // TacticalMemory so subsequent pathfinding routes around proven ambush zones.
+        // Online kill-zone learning & zone control tracking.
         for ev in world.events {
-            if let nemesis_proto::WorldEvent::DamageTaken {
-                victim,
-                amount,
-                impact_pos,
-                ..
-            } = *ev
-                && let Some(&faction) = world.components.factions.get(victim)
-            {
-                let bounds = self.bounds;
-                let cell = (self.cell_size * 2.0).max(2.0);
-                let mem = self
-                    .tactical_memories
-                    .entry(faction)
-                    .or_insert_with(|| TacticalMemory::new(bounds, cell));
-                mem.record_danger(impact_pos, 4.0, (amount / 10.0).clamp(0.5, 6.0));
+            match *ev {
+                nemesis_proto::WorldEvent::DamageTaken {
+                    victim,
+                    amount,
+                    impact_pos,
+                    ..
+                } => {
+                    if let Some(&faction) = world.components.factions.get(victim) {
+                        let bounds = self.bounds;
+                        let cell = (self.cell_size * 2.0).max(2.0);
+                        let mem = self
+                            .tactical_memories
+                            .entry(faction)
+                            .or_insert_with(|| TacticalMemory::new(bounds, cell));
+                        mem.record_danger(impact_pos, 4.0, (amount / 10.0).clamp(0.5, 6.0));
+                    }
+                }
+                nemesis_proto::WorldEvent::ZoneControlChanged { zone, owner } => {
+                    if let Some(z) = self.zone_objectives.get_mut(&zone) {
+                        z.owner = owner;
+                        z.contested = false;
+                    }
+                    // Record opponent pressure for all factions that do not own this zone.
+                    for &cmd_id in &self.commander_units {
+                        if let Some(cmd) = self.command_graph.node(cmd_id)
+                            && owner.is_some()
+                            && owner != Some(cmd.faction)
+                        {
+                            self.opponent_models
+                                .entry(cmd.faction)
+                                .or_default()
+                                .record_enemy_activity(zone, 1.0);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
 
-        if self.squad_units.is_empty() {
+        if self.squad_units.is_empty()
+            && self.platoon_units.is_empty()
+            && self.commander_units.is_empty()
+        {
             return;
         }
 
@@ -326,6 +433,35 @@ impl TacticalAgentManager {
                     map.stamp(contact.last_known_pos, 10.0, contact.threat_score, true);
                 }
             }
+        }
+
+        // Top-down command evaluation: Strategic Commander -> Platoon -> Squad.
+        let zones_snapshot: Vec<ZoneObjective> = self.zone_objectives.values().copied().collect();
+        let cmd_ids = self.commander_units.clone();
+        for cmd_id in cmd_ids {
+            let faction = self.command_graph.node(cmd_id).map(|n| n.faction);
+            let Some(faction) = faction else {
+                continue;
+            };
+            let Some(inf_map) = self.influence_maps.get(&faction) else {
+                continue;
+            };
+            let opp = self.opponent_models.get(&faction);
+            let _ = self.strategic_policy.evaluate_theatre_with_model(
+                cmd_id,
+                world.tick,
+                &zones_snapshot,
+                inf_map,
+                opp,
+                &mut self.command_graph,
+            );
+        }
+
+        let plt_ids = self.platoon_units.clone();
+        for plt_id in plt_ids {
+            let _ = self
+                .platoon_policy
+                .evaluate_platoon(plt_id, world.tick, &mut self.command_graph);
         }
 
         // Run SquadPolicy for each squad unit.
@@ -424,6 +560,7 @@ struct TaskExecCtx<'a> {
     follower: &'a mut PathFollower,
     active_goal: &'a mut Option<Vec3>,
     nav: &'a NavGrid2D,
+    nav_mesh: Option<&'a NavMesh>,
     memory: Option<&'a TacticalMemory>,
     intents: &'a mut AgentIntents,
 }
@@ -438,13 +575,16 @@ fn task_plan_if_needed(ctx: &mut TaskExecCtx<'_>) -> TaskStatus {
     };
     let needs_plan = goal_changed || !ctx.follower.has_active_path() || ctx.follower.is_stuck();
     if needs_plan && (ctx.force_replan || !ctx.follower.has_active_path() || goal_changed) {
-        let mem = ctx.memory;
-        if let Some(path) = ctx
-            .nav
-            .find_path_with_cost(ctx.my_pos, goal, ctx.domain, |p| {
-                mem.map_or(0.0, |m| m.danger_penalty_at(p))
-            })
-        {
+        let maybe_path = if let Some(mesh) = ctx.nav_mesh {
+            mesh.find_path(ctx.my_pos, goal, ctx.domain)
+        } else {
+            let mem = ctx.memory;
+            ctx.nav
+                .find_path_with_cost(ctx.my_pos, goal, ctx.domain, |p| {
+                    mem.map_or(0.0, |m| m.danger_penalty_at(p))
+                })
+        };
+        if let Some(path) = maybe_path {
             ctx.follower.set_path(path);
             *ctx.active_goal = Some(goal);
             TaskStatus::Succeeded
@@ -730,6 +870,7 @@ impl AgentController for TacticalAgentManager {
             follower: &mut st.follower,
             active_goal: &mut st.active_goal,
             nav,
+            nav_mesh: self.nav_mesh.as_ref(),
             memory: self.tactical_memories.get(&my_faction),
             intents: &mut intents,
         };
@@ -737,6 +878,25 @@ impl AgentController for TacticalAgentManager {
 
         if primary.is_none() && intents.locomotion.move_dir.length_sq() > 1e-6 {
             intents.aim.aim_dir = intents.locomotion.move_dir;
+        }
+
+        // Emit optional live debug draw primitives for in-engine playtest overlays.
+        if self.debug_draw.enabled {
+            if let Some(goal) = target_goal {
+                self.debug_draw.line(my_pos, goal, 0x00FF_FFFF); // Cyan: active goal
+            }
+            if let Some(threat) = primary {
+                let color = if threat.currently_visible {
+                    0xFF22_22FF // Red: visible threat
+                } else {
+                    0xFFCC_00FF // Yellow: memory/reported ghost
+                };
+                self.debug_draw.line(my_pos, threat.last_known_pos, color);
+                self.debug_draw.sphere(threat.last_known_pos, 0.5, color);
+            }
+            if let Some(cov) = cover_pos {
+                self.debug_draw.sphere(cov, 0.4, 0x22FF_44FF); // Green: reserved cover
+            }
         }
 
         if self.telemetry.is_enabled(TelemetryMask::NAVIGATION) {

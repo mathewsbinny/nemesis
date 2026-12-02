@@ -116,3 +116,15 @@
 - [x] Headless cross-match learning tests (`phase7_learning.rs`).
 
 **Exit Criteria**: Agents learn kill-zones from combat damage, persist memory across matches, and detour around learned ambush zones deterministically. *(Met)*
+
+---
+
+## Phase 8: Playtest-Ready C ABI & Live Debug Draw *(Complete)*
+**Goal**: Expose full 3D navigation, multi-echelon theatre command, and live in-engine debug draw primitives across `nemesis-ffi` for immediate game-engine playtesting.
+
+- [x] 3D polygon `NavMesh` backend (`nemesis-nav::NavMesh`) wired into `TacticalAgentManager` and exposed via `nemesis_world_navmesh_add_poly`, `nemesis_world_navmesh_connect`, and `nemesis_world_navmesh_set_flags`.
+- [x] Full theatre hierarchy (`nemesis_world_create_commander`, `nemesis_world_create_platoon`, `nemesis_world_create_squad_under`, `nemesis_world_upsert_zone`) wired top-down with `OpponentModel` and `ZoneControlChanged` tracking.
+- [x] Zero-cost-when-disabled `DebugDrawBuffer` (`DebugLine`, `DebugSphere`) exposed via `nemesis_world_set_debug_draw` and `nemesis_world_get_debug_draw` (`NemesisDebugLine`, `NemesisDebugSphere`) in `nemesis-ffi` and [nemesis.h](crates/nemesis-ffi/include/nemesis.h).
+- [x] End-to-end C ABI verification test covering 3D NavMesh, Commander -> Platoon -> Squad hierarchy, zones, and live debug draw output.
+
+**Exit Criteria**: External C/C++ game engines can drive full 3D multi-echelon AI with live debug overlays and persistent tactical learning through `nemesis.h`. *(Met)*

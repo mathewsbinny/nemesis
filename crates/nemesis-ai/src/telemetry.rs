@@ -1,6 +1,61 @@
 //! Zero-cost-when-disabled structured decision and perception telemetry.
 
-use nemesis_proto::{AgentId, CommandNodeId, OrderId, Tick};
+use nemesis_proto::{AgentId, CommandNodeId, OrderId, Tick, Vec3};
+
+/// 3D debug line primitive for live in-engine playtest visualization.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct DebugLine {
+    pub start: Vec3,
+    pub end: Vec3,
+    /// Packed RGBA8 color (`0xRRGGBBAA`).
+    pub color_rgba: u32,
+}
+
+/// 3D debug sphere primitive for live in-engine playtest visualization.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct DebugSphere {
+    pub center: Vec3,
+    pub radius: f32,
+    /// Packed RGBA8 color (`0xRRGGBBAA`).
+    pub color_rgba: u32,
+}
+
+/// Per-tick reusable buffer of debug draw primitives (zero allocations when disabled).
+#[derive(Clone, Default, Debug)]
+pub struct DebugDrawBuffer {
+    pub enabled: bool,
+    pub lines: Vec<DebugLine>,
+    pub spheres: Vec<DebugSphere>,
+}
+
+impl DebugDrawBuffer {
+    pub fn clear(&mut self) {
+        self.lines.clear();
+        self.spheres.clear();
+    }
+
+    #[inline]
+    pub fn line(&mut self, start: Vec3, end: Vec3, color_rgba: u32) {
+        if self.enabled {
+            self.lines.push(DebugLine {
+                start,
+                end,
+                color_rgba,
+            });
+        }
+    }
+
+    #[inline]
+    pub fn sphere(&mut self, center: Vec3, radius: f32, color_rgba: u32) {
+        if self.enabled {
+            self.spheres.push(DebugSphere {
+                center,
+                radius,
+                color_rgba,
+            });
+        }
+    }
+}
 
 /// Bitmask controlling which telemetry categories are recorded.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Default, Debug)]

@@ -26,7 +26,9 @@ pub use learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory, T
 pub use perception::{BeliefState, ContactRecord, ContactSource, SensorConfig};
 pub use squad::{CoverQuery, CoverReservationTable, SquadPolicy, SquadRole};
 pub use strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective};
-pub use telemetry::{AgentTraceEvent, TelemetryLog, TelemetryMask};
+pub use telemetry::{
+    AgentTraceEvent, DebugDrawBuffer, DebugLine, DebugSphere, TelemetryLog, TelemetryMask,
+};
 pub use vehicles::{
     ArmorClass, CapabilityProfile, CrewSeatRole, EffectorCaps, VehicleCrewHolon,
     select_best_combined_arms_target,

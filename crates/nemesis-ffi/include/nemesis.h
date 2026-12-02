@@ -128,6 +128,18 @@ typedef struct NemesisStepOutput {
     uint32_t _pad;
 } NemesisStepOutput;
 
+typedef struct NemesisDebugLine {
+    NemesisVec3 start;
+    NemesisVec3 end;
+    uint32_t color_rgba;
+} NemesisDebugLine;
+
+typedef struct NemesisDebugSphere {
+    NemesisVec3 center;
+    float radius;
+    uint32_t color_rgba;
+} NemesisDebugSphere;
+
 uint32_t nemesis_abi_version(void);
 
 NemesisStatus nemesis_world_create(
@@ -153,6 +165,71 @@ NemesisStatus nemesis_world_assign_squad(
     NemesisWorld* world,
     uint32_t agent_index,
     uint64_t squad_id_raw
+);
+
+NemesisStatus nemesis_world_create_commander(
+    NemesisWorld* world,
+    uint16_t faction_id,
+    uint64_t* out_commander_id
+);
+
+NemesisStatus nemesis_world_create_platoon(
+    NemesisWorld* world,
+    uint16_t faction_id,
+    uint64_t parent_commander_id, /* UINT64_MAX for none */
+    uint64_t* out_platoon_id
+);
+
+NemesisStatus nemesis_world_create_squad_under(
+    NemesisWorld* world,
+    uint16_t faction_id,
+    uint64_t parent_id, /* UINT64_MAX for none */
+    uint64_t* out_squad_id
+);
+
+NemesisStatus nemesis_world_upsert_zone(
+    NemesisWorld* world,
+    uint32_t zone_id,
+    NemesisVec3 position,
+    uint8_t has_owner,
+    uint16_t owner_faction,
+    float strategic_value,
+    uint8_t contested
+);
+
+NemesisStatus nemesis_world_navmesh_add_poly(
+    NemesisWorld* world,
+    uint32_t poly_id,
+    const NemesisVec3* vertices,
+    uint32_t vertices_len,
+    uint32_t flags
+);
+
+NemesisStatus nemesis_world_navmesh_connect(
+    NemesisWorld* world,
+    uint32_t poly_a,
+    uint32_t poly_b,
+    NemesisVec3 portal_midpoint,
+    float cost_multiplier
+);
+
+NemesisStatus nemesis_world_navmesh_set_flags(
+    NemesisWorld* world,
+    uint32_t poly_id,
+    uint32_t flags
+);
+
+NemesisStatus nemesis_world_set_debug_draw(
+    NemesisWorld* world,
+    uint8_t enabled
+);
+
+NemesisStatus nemesis_world_get_debug_draw(
+    NemesisWorld* world,
+    const NemesisDebugLine** out_lines,
+    uint32_t* out_lines_len,
+    const NemesisDebugSphere** out_spheres,
+    uint32_t* out_spheres_len
 );
 
 NemesisStatus nemesis_world_export_memory(

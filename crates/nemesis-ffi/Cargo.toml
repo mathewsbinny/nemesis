@@ -12,6 +12,7 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 [dependencies]
 nemesis-proto = { path = "../nemesis-proto" }
 nemesis-core = { path = "../nemesis-core" }
+nemesis-nav = { path = "../nemesis-nav" }
 nemesis-ai = { path = "../nemesis-ai" }
 
 [lints.rust]
