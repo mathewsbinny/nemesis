@@ -140,3 +140,22 @@
 - [x] 3D `NavMesh` Simple Stupid Funnel string-pulling (`connect_portal_edge`, `funnel_smooth`) eliminating portal-midpoint zigzagging.
 
 **Exit Criteria**: Agents exhibit human-like reaction delays, smooth aiming, reload-in-cover, anti-clumping movement, and straight 3D navmesh corridors deterministically. *(Met)*
+
+---
+
+## Phase 10: Domain Controllers & 4-Layer Phoenix Learning *(Complete)*
+**Goal**: Populate all specialized combined-arms control channels and complete all four per-map spatial learning layers.
+
+- [x] Specialized engine-agnostic domain controllers (`nemesis-ai::domains`):
+  - Fixed-wing 6-DOF bank-to-turn flight, stall guard, attack run, and low-HP Return-to-Base (`drive_fixed_wing`).
+  - Rotary-wing (helicopter) altitude-band collective & orbit control (`drive_rotary_wing`).
+  - Naval / landing-craft steering & shoreline beaching dismount (`drive_naval_craft`).
+  - High-altitude aerial parachute deployment & glide steering (`evaluate_parachute_drop`).
+  - Kit/support roles (`AgentRole`: `Medic` heal/revive, `Engineer` vehicle repair, `Support` resupply, `AntiArmor`) emitting `desired_slot` and support `ActionFlags`.
+- [x] All 4 Phoenix-style per-map spatial learning layers persisted in version-2 `TacticalMemory` binary codec:
+  1. Death zones (`danger`)
+  2. Stuck spots & verified escapes (`stuck_escapes` + jump hint)
+  3. Human route imitation (`human_routes` A\* cost discount)
+  4. Overwatch perches (`perches`)
+
+**Exit Criteria**: All domain controllers and all 4 spatial learning layers verified deterministically on both `x86_64` and `i686` targets. *(Met)*

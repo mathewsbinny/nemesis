@@ -6,6 +6,7 @@ pub mod channels;
 pub mod combat;
 pub mod command;
 pub mod decision;
+pub mod domains;
 pub mod influence;
 pub mod learning;
 pub mod motor;
@@ -24,8 +25,15 @@ pub use command::{
     RulesOfEngagement, SituationPicture, SubordinateStatus,
 };
 pub use decision::{Brain, TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
+pub use domains::{
+    AgentRole, FixedWingState, drive_fixed_wing, drive_naval_craft, drive_rotary_wing,
+    evaluate_kit_support, evaluate_parachute_drop,
+};
 pub use influence::InfluenceMap2D;
-pub use learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory, TacticalPlay};
+pub use learning::{
+    MemoryError, OpponentModel, PerchRecord, StuckEscapeRecord, TacticalBandit, TacticalMemory,
+    TacticalPlay,
+};
 pub use motor::{Aimer, SkillProfile, SkillTier, WeaponTracker};
 pub use perception::{BeliefState, ContactRecord, ContactSource, SensorConfig};
 pub use squad::{CoverQuery, CoverReservationTable, SquadPolicy, SquadRole};

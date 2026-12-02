@@ -1,7 +1,7 @@
 # Nemesis
 
-> **Status: Phases 0–9 Complete (Playtest-Ready & Gameplay-Feel Polished)**
-> All nine roadmap phases are implemented and verified across six workspace crates (`nemesis-proto`, `nemesis-core`, `nemesis-nav`, `nemesis-ai`, `nemesis-sim`, `nemesis-ffi`) with **zero external dependencies**, `#![forbid(unsafe_code)]` across all core crates, and isolated audited `unsafe` strictly inside `nemesis-ffi`.
+> **Status: Phases 0–10 Complete (Full Domain Controllers, 4-Layer Phoenix Learning & 32/64-bit Verified)**
+> All ten roadmap phases are implemented and verified across six workspace crates (`nemesis-proto`, `nemesis-core`, `nemesis-nav`, `nemesis-ai`, `nemesis-sim`, `nemesis-ffi`) on both `x86_64-pc-windows-msvc` and `i686-pc-windows-msvc` with **zero external dependencies**, `#![forbid(unsafe_code)]` across all core crates, and isolated audited `unsafe` strictly inside `nemesis-ffi`.
 >
 > **Repository**: `https://github.com/mathewsbinny/nemesis.git`
 

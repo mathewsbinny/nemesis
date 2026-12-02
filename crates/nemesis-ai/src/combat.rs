@@ -14,6 +14,10 @@ use nemesis_proto::{
 use crate::channels::AgentIntents;
 use crate::command::{CommandGraph, MissionType, Report, ReportKind, RulesOfEngagement};
 use crate::decision::{TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
+use crate::domains::{
+    AgentRole, FixedWingState, drive_fixed_wing, drive_naval_craft, drive_rotary_wing,
+    evaluate_kit_support, evaluate_parachute_drop,
+};
 use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
 use crate::motor::{Aimer, SkillTier, WeaponTracker};
@@ -119,6 +123,8 @@ pub struct TacticalAgentManager {
     agents: BTreeMap<AgentId, PerAgentState>,
     default_objectives: BTreeMap<u32, Vec3>,
     skill_overrides: BTreeMap<u32, SkillTier>,
+    role_overrides: BTreeMap<u32, AgentRole>,
+    rtb_positions: BTreeMap<FactionId, Vec3>,
     command_graph: CommandGraph,
     squad_assignments: BTreeMap<u32, CommandNodeId>,
     commander_units: Vec<CommandNodeId>,
@@ -159,6 +165,8 @@ impl TacticalAgentManager {
             agents: BTreeMap::new(),
             default_objectives: BTreeMap::new(),
             skill_overrides: BTreeMap::new(),
+            role_overrides: BTreeMap::new(),
+            rtb_positions: BTreeMap::new(),
             command_graph: CommandGraph::new(),
             squad_assignments: BTreeMap::new(),
             commander_units: Vec::new(),
@@ -305,6 +313,16 @@ impl TacticalAgentManager {
         &self.cover_reservations
     }
 
+    /// Assigns a kit/support role (`Rifleman`, `Medic`, `Engineer`, `Support`, `AntiArmor`).
+    pub fn set_agent_role(&mut self, agent_index: u32, role: AgentRole) {
+        self.role_overrides.insert(agent_index, role);
+    }
+
+    /// Sets the Return-to-Base (airfield/repair) position for `faction` fixed-wing aircraft.
+    pub fn set_faction_rtb(&mut self, faction: FactionId, rtb_pos: Vec3) {
+        self.rtb_positions.insert(faction, rtb_pos);
+    }
+
     /// Assigns a skill tier (`Recruit`, `Regular`, `Veteran`, `Elite`) to an agent index.
     pub fn set_skill_tier(&mut self, agent_index: u32, tier: SkillTier) {
         self.skill_overrides.insert(agent_index, tier);
@@ -347,10 +365,11 @@ impl TacticalAgentManager {
             match *ev {
                 nemesis_proto::WorldEvent::DamageTaken {
                     victim,
+                    attacker,
                     amount,
                     impact_pos,
-                    ..
                 } => {
+                    // Layer 1 (Death Zones): record victim damage into victim faction's memory.
                     if let Some(&faction) = world.components.factions.get(victim) {
                         let bounds = self.bounds;
                         let cell = (self.cell_size * 2.0).max(2.0);
@@ -359,6 +378,21 @@ impl TacticalAgentManager {
                             .entry(faction)
                             .or_insert_with(|| TacticalMemory::new(bounds, cell));
                         mem.record_danger(impact_pos, 4.0, (amount / 10.0).clamp(0.5, 6.0));
+                    }
+                    // Layer 4 (Perches): record successful attacker vantage position.
+                    if let Some(att_id) = attacker
+                        && let (Some(&att_fac), Some(att_tf)) = (
+                            world.components.factions.get(att_id),
+                            world.components.transforms.get(att_id),
+                        )
+                    {
+                        let bounds = self.bounds;
+                        let cell = (self.cell_size * 2.0).max(2.0);
+                        let mem = self
+                            .tactical_memories
+                            .entry(att_fac)
+                            .or_insert_with(|| TacticalMemory::new(bounds, cell));
+                        mem.record_perch(att_tf.position, (amount / 20.0).clamp(0.25, 3.0));
                     }
                 }
                 nemesis_proto::WorldEvent::ZoneControlChanged { zone, owner } => {
@@ -380,6 +414,25 @@ impl TacticalAgentManager {
                     }
                 }
                 _ => {}
+            }
+        }
+
+        // Layer 3 (Human Routes): sample moving non-autonomous entities into their faction's memory.
+        for (ent_id, tf) in world.components.transforms.sorted_entries() {
+            let is_bot = self.agents.values().any(|_| false)
+                || self.agents.keys().any(|a| a.index() == ent_id.index());
+            if !is_bot
+                && let Some(&fac) = world.components.factions.get(ent_id)
+                && let Some(vel) = world.components.velocities.get(ent_id)
+                && vel.length_sq() > 0.25
+            {
+                let bounds = self.bounds;
+                let cell = (self.cell_size * 2.0).max(2.0);
+                let mem = self
+                    .tactical_memories
+                    .entry(fac)
+                    .or_insert_with(|| TacticalMemory::new(bounds, cell));
+                mem.record_human_route(tf.position, 0.2);
             }
         }
 
@@ -640,11 +693,19 @@ impl AgentController for TacticalAgentManager {
         self.ensure_nav_grid(world.spatial);
         self.step_command_layer(world);
 
-        let my_pos = world
+        let my_tf = world
             .components
             .transforms
             .get(agent.entity_id)
-            .map_or(Vec3::ZERO, |t| t.position);
+            .copied()
+            .unwrap_or_default();
+        let my_pos = my_tf.position;
+        let my_vel = world
+            .components
+            .velocities
+            .get(agent.entity_id)
+            .copied()
+            .unwrap_or(Vec3::ZERO);
         let my_faction = world
             .components
             .factions
@@ -657,6 +718,11 @@ impl AgentController for TacticalAgentManager {
             .get(agent.entity_id)
             .copied()
             .unwrap_or(LocomotionDomain::Foot);
+        let role = self
+            .role_overrides
+            .get(&agent.agent_id.index())
+            .copied()
+            .unwrap_or(AgentRole::Rifleman);
         let health_ratio = world
             .components
             .health
@@ -754,6 +820,61 @@ impl AgentController for TacticalAgentManager {
         let Some(nav) = self.nav_grid.as_ref() else {
             return AgentIntents::default().into_command(agent.agent_id, agent.entity_id);
         };
+
+        // Specialized non-infantry domain controllers (FixedWingAir, RotaryAir, Naval)
+        // and Foot aerial parachute drops bypass ground-infantry cover/A* logic cleanly.
+        if matches!(
+            domain,
+            LocomotionDomain::FixedWingAir | LocomotionDomain::RotaryAir | LocomotionDomain::Naval
+        ) {
+            let mut intents = AgentIntents::default();
+            let goal = st.objective.unwrap_or(my_pos);
+            match domain {
+                LocomotionDomain::FixedWingAir => {
+                    let rtb = self.rtb_positions.get(&my_faction).copied();
+                    drive_fixed_wing(
+                        FixedWingState {
+                            pos: my_pos,
+                            yaw: my_tf.yaw_rad,
+                            vel: my_vel,
+                            health_ratio,
+                            target_pos: goal,
+                            rtb_pos: rtb,
+                        },
+                        primary.as_ref(),
+                        &mut intents,
+                    );
+                }
+                LocomotionDomain::RotaryAir => {
+                    drive_rotary_wing(
+                        my_pos,
+                        my_tf.yaw_rad,
+                        self.plane_z + 25.0,
+                        goal,
+                        primary.as_ref(),
+                        &mut intents,
+                    );
+                }
+                LocomotionDomain::Naval => {
+                    drive_naval_craft(my_pos, my_tf.yaw_rad, goal, 4.0, &mut intents);
+                }
+                _ => {}
+            }
+            return intents.into_command(agent.agent_id, agent.entity_id);
+        }
+
+        if domain == LocomotionDomain::Foot {
+            let mut chute_intents = AgentIntents::default();
+            if evaluate_parachute_drop(
+                my_pos,
+                my_vel,
+                self.plane_z,
+                st.objective,
+                &mut chute_intents,
+            ) {
+                return chute_intents.into_command(agent.agent_id, agent.entity_id);
+            }
+        }
 
         // 2. Utility Arbitration ("What" to do), with deconflicted cover reservation,
         // reload-in-cover desire, and suppression pressure.
@@ -857,6 +978,17 @@ impl AgentController for TacticalAgentManager {
         // 3. Hierarchical Task Execution ("How") across orthogonal channels.
         let mut intents = AgentIntents::default();
 
+        // Evaluate kit/support role behaviors (Medic heal/revive, Engineer repair, Support resupply).
+        let support_goal = evaluate_kit_support(
+            role,
+            agent.entity_id,
+            my_pos,
+            my_faction,
+            world,
+            &mut intents,
+        )
+        .map(|(pos, _)| pos);
+
         // Aim & Engagement channels using human-like Aimer (reaction delay, slew-rate, lead, jitter)
         // and WeaponTracker (ammo, reload-in-cover, ROE).
         let roe = active_order.map_or(RulesOfEngagement::WeaponsFree, |o| o.roe);
@@ -897,36 +1029,40 @@ impl AgentController for TacticalAgentManager {
             }
         }
 
-        // Locomotion channel via composable Hierarchical Task tree.
-        let (target_goal, desired_speed, crouch) = match chosen_intent {
-            TacticalIntent::TakeCover => (cover_pos, 5.5, true),
-            TacticalIntent::EngageThreat => {
-                let goal = primary.and_then(|p| {
-                    if my_pos.distance(p.last_known_pos) > 15.0 {
-                        Some(p.last_known_pos)
-                    } else {
-                        None
-                    }
-                });
-                (goal, 3.5, false)
-            }
-            TacticalIntent::ExecuteOrder => match active_order.map(|o| o.mission) {
-                Some(MissionType::FlankTarget { flank_pos, target }) => {
-                    let goal = if my_pos.distance(flank_pos) < 2.0 {
-                        Some(target)
-                    } else {
-                        Some(flank_pos)
-                    };
-                    (goal, 5.0, false)
+        // Locomotion channel via composable Hierarchical Task tree (prioritizing kit support goal).
+        let (target_goal, desired_speed, crouch) = if let Some(s_goal) = support_goal {
+            (Some(s_goal), 5.0, false)
+        } else {
+            match chosen_intent {
+                TacticalIntent::TakeCover => (cover_pos, 5.5, true),
+                TacticalIntent::EngageThreat => {
+                    let goal = primary.and_then(|p| {
+                        if my_pos.distance(p.last_known_pos) > 15.0 {
+                            Some(p.last_known_pos)
+                        } else {
+                            None
+                        }
+                    });
+                    (goal, 3.5, false)
                 }
-                Some(MissionType::SuppressArea { from_pos, .. }) => (Some(from_pos), 3.0, true),
-                Some(MissionType::AssaultObjective(pos)) => (Some(pos), 4.8, false),
-                Some(MissionType::MoveTo(pos)) => (Some(pos), 4.5, false),
-                Some(MissionType::HoldPosition(pos)) => (Some(pos), 3.5, true),
-                None => (st.objective, 4.0, false),
-            },
-            TacticalIntent::InvestigateContact => (primary.map(|p| p.last_known_pos), 4.0, false),
-            TacticalIntent::MoveToObjective => (st.objective, 4.5, false),
+                TacticalIntent::ExecuteOrder => match active_order.map(|o| o.mission) {
+                    Some(MissionType::FlankTarget { flank_pos, target }) => {
+                        let goal = if my_pos.distance(flank_pos) < 2.0 {
+                            Some(target)
+                        } else {
+                            Some(flank_pos)
+                        };
+                        (goal, 5.0, false)
+                    }
+                    Some(MissionType::SuppressArea { from_pos, .. }) => (Some(from_pos), 3.0, true),
+                    Some(MissionType::AssaultObjective(pos)) => (Some(pos), 4.8, false),
+                    Some(MissionType::MoveTo(pos)) => (Some(pos), 4.5, false),
+                    Some(MissionType::HoldPosition(pos)) => (Some(pos), 3.5, true),
+                    None => (st.objective, 4.0, false),
+                },
+                TacticalIntent::InvestigateContact => (primary.map(|p| p.last_known_pos), 4.0, false),
+                TacticalIntent::MoveToObjective => (st.objective, 4.5, false),
+            }
         };
 
         let move_task: TaskNode<TaskExecCtx<'_>> = TaskNode::Sequence(vec![
@@ -994,33 +1130,48 @@ impl AgentController for TacticalAgentManager {
                 .look_toward(intents.locomotion.move_dir, world.dt_seconds);
         }
 
-        // Populate high-level semantic intent & target for hosts driving native order systems.
-        intents.intent.intent = match chosen_intent {
-            TacticalIntent::TakeCover => HighLevelIntent::TakeCover,
-            TacticalIntent::EngageThreat => HighLevelIntent::Engage,
-            TacticalIntent::ExecuteOrder => match active_order.map(|o| o.mission) {
-                Some(MissionType::SuppressArea { .. }) => HighLevelIntent::Suppress,
-                Some(MissionType::FlankTarget { .. }) => HighLevelIntent::Flank,
-                Some(MissionType::AssaultObjective(_)) => HighLevelIntent::AssaultObjective,
-                Some(MissionType::MoveTo(_) | MissionType::HoldPosition(_)) => {
-                    HighLevelIntent::MoveTo
-                }
-                None => HighLevelIntent::Idle,
-            },
-            TacticalIntent::InvestigateContact | TacticalIntent::MoveToObjective => {
-                if target_goal.is_some() {
-                    HighLevelIntent::MoveTo
-                } else {
-                    HighLevelIntent::Idle
-                }
+        // Layer 2 (Stuck Spots & Escapes): if near a known stuck spot or currently stuck,
+        // apply learned escape vector + jump hint.
+        if let Some(mem) = self.tactical_memories.get(&my_faction)
+            && let Some(esc) = mem.query_stuck_escape(my_pos, 1.5)
+        {
+            intents.locomotion.move_dir = esc.escape_dir;
+            intents.locomotion.desired_speed = 4.5;
+            if esc.jump_required {
+                intents.locomotion.jump = true;
             }
-        };
-        if let Some(goal) = target_goal {
-            intents.intent.target_pos = goal;
-        } else if let Some(threat) = primary {
-            intents.intent.target_pos = threat.last_known_pos;
         }
-        intents.intent.target_entity = primary.map(|p| p.entity_id);
+
+        // Populate high-level semantic intent & target for hosts driving native order systems
+        // (preserving SupportAlly if kit support already claimed intent).
+        if support_goal.is_none() {
+            intents.intent.intent = match chosen_intent {
+                TacticalIntent::TakeCover => HighLevelIntent::TakeCover,
+                TacticalIntent::EngageThreat => HighLevelIntent::Engage,
+                TacticalIntent::ExecuteOrder => match active_order.map(|o| o.mission) {
+                    Some(MissionType::SuppressArea { .. }) => HighLevelIntent::Suppress,
+                    Some(MissionType::FlankTarget { .. }) => HighLevelIntent::Flank,
+                    Some(MissionType::AssaultObjective(_)) => HighLevelIntent::AssaultObjective,
+                    Some(MissionType::MoveTo(_) | MissionType::HoldPosition(_)) => {
+                        HighLevelIntent::MoveTo
+                    }
+                    None => HighLevelIntent::Idle,
+                },
+                TacticalIntent::InvestigateContact | TacticalIntent::MoveToObjective => {
+                    if target_goal.is_some() {
+                        HighLevelIntent::MoveTo
+                    } else {
+                        HighLevelIntent::Idle
+                    }
+                }
+            };
+            if let Some(goal) = target_goal {
+                intents.intent.target_pos = goal;
+            } else if let Some(threat) = primary {
+                intents.intent.target_pos = threat.last_known_pos;
+            }
+            intents.intent.target_entity = primary.map(|p| p.entity_id);
+        }
         if primary.is_some_and(|p| p.currently_visible) {
             intents.engagement.spot_target = true;
         }

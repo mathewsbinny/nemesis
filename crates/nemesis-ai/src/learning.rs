@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use nemesis_proto::{Aabb, Vec3, ZoneId};
 
 const MEMORY_MAGIC: [u8; 4] = *b"NEMM";
-const MEMORY_VERSION: u16 = 1;
+const MEMORY_VERSION: u16 = 2;
 
 /// Error returned while decoding a persisted `TacticalMemory` snapshot.
 #[derive(Clone, Eq, PartialEq, Debug)]
@@ -31,10 +31,31 @@ impl fmt::Display for MemoryError {
 
 impl std::error::Error for MemoryError {}
 
-/// Persistent spatial experience memory recording kill-zones, ambush sites, and safe passages.
+/// Learned stuck-spot escape record (Phoenix Layer 2).
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct StuckEscapeRecord {
+    pub position: Vec3,
+    pub escape_dir: Vec3,
+    pub jump_required: bool,
+    pub encounters: u32,
+}
+
+/// Learned vantage/overwatch perch record (Phoenix Layer 4).
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct PerchRecord {
+    pub position: Vec3,
+    pub score: f32,
+    pub uses: u32,
+}
+
+/// Persistent 4-layer Phoenix-style spatial experience memory:
+/// 1. **Death Zones**: per-cell learned danger penalty (`danger`).
+/// 2. **Stuck Spots & Escapes**: learned escape vectors + jump hints (`stuck_escapes`).
+/// 3. **Human Routes**: observed human traversal heatmap discounting A* cost (`human_routes`).
+/// 4. **Perches**: proven elevated/covered overwatch vantage points (`perches`).
 ///
-/// Feeds deterministic traversal penalties into `NavGrid2D::find_path_with_cost` so agents learn
-/// to avoid proven death traps both within a match and across matches via `encode` / `decode`.
+/// Feeds deterministic traversal costs and tactical hints both within and across matches via
+/// `encode` / `decode`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct TacticalMemory {
     origin_x: f32,
@@ -42,21 +63,31 @@ pub struct TacticalMemory {
     cell_size: f32,
     width: usize,
     height: usize,
-    /// Learned per-cell danger score in `[0.0, 20.0]`.
+    /// Layer 1: Learned per-cell danger score in `[0.0, 20.0]`.
     danger: Vec<f32>,
+    /// Layer 3: Observed human route traversal heat in `[0.0, 5.0]`.
+    human_routes: Vec<f32>,
+    /// Layer 2: Learned stuck spots and their verified escape directions.
+    stuck_escapes: Vec<StuckEscapeRecord>,
+    /// Layer 4: Learned high-value overwatch perches.
+    perches: Vec<PerchRecord>,
 }
 
 impl TacticalMemory {
     pub fn new(bounds: Aabb, cell_size: f32) -> Self {
         let width = (((bounds.max.x - bounds.min.x) / cell_size).ceil().max(1.0)) as usize;
         let height = (((bounds.max.y - bounds.min.y) / cell_size).ceil().max(1.0)) as usize;
+        let len = width * height;
         Self {
             origin_x: bounds.min.x,
             origin_y: bounds.min.y,
             cell_size,
             width,
             height,
-            danger: vec![0.0; width * height],
+            danger: vec![0.0; len],
+            human_routes: vec![0.0; len],
+            stuck_escapes: Vec::new(),
+            perches: Vec::new(),
         }
     }
 
@@ -100,16 +131,104 @@ impl TacticalMemory {
         }
     }
 
-    /// Returns the learned pathfinding cost penalty at `pos`.
+    /// Returns the net learned pathfinding cost adjustment at `pos`:
+    /// adds death-zone danger penalty and subtracts a bounded discount for proven human routes.
     #[inline]
     pub fn danger_penalty_at(&self, pos: Vec3) -> f32 {
-        self.world_to_cell(pos)
-            .map_or(0.0, |(x, y)| self.danger[y * self.width + x])
+        self.world_to_cell(pos).map_or(0.0, |(x, y)| {
+            let idx = y * self.width + x;
+            let danger = self.danger[idx];
+            let human_discount = (self.human_routes[idx] * 0.15).min(0.45);
+            (danger - human_discount).max(0.0)
+        })
     }
 
-    /// Encodes the learned spatial memory into a compact versioned binary buffer for persistence.
+    /// Layer 3: Records an observed human (non-autonomous) traversal at `pos`.
+    pub fn record_human_route(&mut self, pos: Vec3, weight: f32) {
+        if let Some((x, y)) = self.world_to_cell(pos) {
+            let idx = y * self.width + x;
+            self.human_routes[idx] = (self.human_routes[idx] + weight.max(0.0)).min(5.0);
+        }
+    }
+
+    /// Returns the learned human-route heat at `pos` in `[0.0, 5.0]`.
+    #[inline]
+    pub fn human_route_heat_at(&self, pos: Vec3) -> f32 {
+        self.world_to_cell(pos)
+            .map_or(0.0, |(x, y)| self.human_routes[y * self.width + x])
+    }
+
+    /// Layer 2: Records a stuck spot and its verified escape direction + jump hint.
+    pub fn record_stuck_escape(&mut self, pos: Vec3, escape_dir: Vec3, jump_required: bool) {
+        let dir = escape_dir.normalize_or_zero();
+        if let Some(existing) = self
+            .stuck_escapes
+            .iter_mut()
+            .find(|r| r.position.distance(pos) < 2.0)
+        {
+            existing.escape_dir = dir;
+            existing.jump_required |= jump_required;
+            existing.encounters += 1;
+        } else if self.stuck_escapes.len() < 256 {
+            self.stuck_escapes.push(StuckEscapeRecord {
+                position: pos,
+                escape_dir: dir,
+                jump_required,
+                encounters: 1,
+            });
+        }
+    }
+
+    /// Queries whether `pos` is near a known stuck spot and returns its learned escape hint.
+    pub fn query_stuck_escape(&self, pos: Vec3, radius: f32) -> Option<StuckEscapeRecord> {
+        let mut best: Option<(StuckEscapeRecord, f32)> = None;
+        for &rec in &self.stuck_escapes {
+            let d = rec.position.distance(pos);
+            if d <= radius && best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((rec, d));
+            }
+        }
+        best.map(|(r, _)| r)
+    }
+
+    /// Layer 4: Records a successful overwatch/vantage perch position.
+    pub fn record_perch(&mut self, pos: Vec3, reward: f32) {
+        if let Some(existing) = self
+            .perches
+            .iter_mut()
+            .find(|p| p.position.distance(pos) < 3.0)
+        {
+            existing.score = (existing.score + reward.max(0.0)).min(20.0);
+            existing.uses += 1;
+        } else if self.perches.len() < 256 {
+            self.perches.push(PerchRecord {
+                position: pos,
+                score: reward.clamp(0.1, 20.0),
+                uses: 1,
+            });
+        }
+    }
+
+    /// Returns the highest-scoring learned perch within `search_radius` of `origin`.
+    pub fn best_perch_near(&self, origin: Vec3, search_radius: f32) -> Option<PerchRecord> {
+        let mut best: Option<PerchRecord> = None;
+        for &p in &self.perches {
+            if origin.distance(p.position) <= search_radius
+                && best.is_none_or(|b| p.score > b.score)
+            {
+                best = Some(p);
+            }
+        }
+        best
+    }
+
+    /// Encodes all 4 Phoenix learning layers into a compact versioned binary buffer.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(26 + self.danger.len() * 4);
+        let mut out = Vec::with_capacity(
+            34 + self.danger.len() * 8
+                + self.stuck_escapes.len() * 29
+                + self.perches.len() * 20,
+        );
         out.extend_from_slice(&MEMORY_MAGIC);
         out.extend_from_slice(&MEMORY_VERSION.to_le_bytes());
         out.extend_from_slice(&self.origin_x.to_bits().to_le_bytes());
@@ -120,10 +239,35 @@ impl TacticalMemory {
         for &v in &self.danger {
             out.extend_from_slice(&v.to_bits().to_le_bytes());
         }
+        for &v in &self.human_routes {
+            out.extend_from_slice(&v.to_bits().to_le_bytes());
+        }
+        out.extend_from_slice(&(self.stuck_escapes.len() as u32).to_le_bytes());
+        for s in &self.stuck_escapes {
+            for f in [
+                s.position.x,
+                s.position.y,
+                s.position.z,
+                s.escape_dir.x,
+                s.escape_dir.y,
+                s.escape_dir.z,
+            ] {
+                out.extend_from_slice(&f.to_bits().to_le_bytes());
+            }
+            out.push(u8::from(s.jump_required));
+            out.extend_from_slice(&s.encounters.to_le_bytes());
+        }
+        out.extend_from_slice(&(self.perches.len() as u32).to_le_bytes());
+        for p in &self.perches {
+            for f in [p.position.x, p.position.y, p.position.z, p.score] {
+                out.extend_from_slice(&f.to_bits().to_le_bytes());
+            }
+            out.extend_from_slice(&p.uses.to_le_bytes());
+        }
         out
     }
 
-    /// Decodes a persisted `TacticalMemory` binary buffer.
+    /// Decodes a persisted 4-layer `TacticalMemory` binary buffer.
     pub fn decode(data: &[u8]) -> Result<Self, MemoryError> {
         if data.len() < 26 {
             return Err(MemoryError::UnexpectedEof);
@@ -135,32 +279,75 @@ impl TacticalMemory {
         if version != MEMORY_VERSION {
             return Err(MemoryError::UnsupportedVersion(version));
         }
-        let origin_x = f32::from_bits(u32::from_le_bytes([data[6], data[7], data[8], data[9]]));
-        let origin_y = f32::from_bits(u32::from_le_bytes([data[10], data[11], data[12], data[13]]));
-        let cell_size =
-            f32::from_bits(u32::from_le_bytes([data[14], data[15], data[16], data[17]]));
-        let width = u32::from_le_bytes([data[18], data[19], data[20], data[21]]) as usize;
-        let height = u32::from_le_bytes([data[22], data[23], data[24], data[25]]) as usize;
+
+        let mut pos = 6usize;
+        let read_u32 = |pos: &mut usize| -> Result<u32, MemoryError> {
+            if *pos + 4 > data.len() {
+                return Err(MemoryError::UnexpectedEof);
+            }
+            let v = u32::from_le_bytes([data[*pos], data[*pos + 1], data[*pos + 2], data[*pos + 3]]);
+            *pos += 4;
+            Ok(v)
+        };
+        let read_f32 = |pos: &mut usize| -> Result<f32, MemoryError> {
+            Ok(f32::from_bits(read_u32(pos)?))
+        };
+
+        let origin_x = read_f32(&mut pos)?;
+        let origin_y = read_f32(&mut pos)?;
+        let cell_size = read_f32(&mut pos)?;
+        let width = read_u32(&mut pos)? as usize;
+        let height = read_u32(&mut pos)? as usize;
 
         let expected_cells = width
             .checked_mul(height)
             .ok_or(MemoryError::DimensionMismatch)?;
-        let expected_len = 26 + expected_cells * 4;
-        if data.len() < expected_len {
-            return Err(MemoryError::UnexpectedEof);
-        }
 
         let mut danger = Vec::with_capacity(expected_cells);
-        let mut pos = 26;
         for _ in 0..expected_cells {
-            let val = f32::from_bits(u32::from_le_bytes([
-                data[pos],
-                data[pos + 1],
-                data[pos + 2],
-                data[pos + 3],
-            ]));
-            danger.push(val);
-            pos += 4;
+            danger.push(read_f32(&mut pos)?);
+        }
+        let mut human_routes = Vec::with_capacity(expected_cells);
+        for _ in 0..expected_cells {
+            human_routes.push(read_f32(&mut pos)?);
+        }
+
+        let stuck_len = read_u32(&mut pos)? as usize;
+        let mut stuck_escapes = Vec::with_capacity(stuck_len.min(256));
+        for _ in 0..stuck_len {
+            let px = read_f32(&mut pos)?;
+            let py = read_f32(&mut pos)?;
+            let pz = read_f32(&mut pos)?;
+            let dx = read_f32(&mut pos)?;
+            let dy = read_f32(&mut pos)?;
+            let dz = read_f32(&mut pos)?;
+            if pos >= data.len() {
+                return Err(MemoryError::UnexpectedEof);
+            }
+            let jump_required = data[pos] != 0;
+            pos += 1;
+            let encounters = read_u32(&mut pos)?;
+            stuck_escapes.push(StuckEscapeRecord {
+                position: Vec3::new(px, py, pz),
+                escape_dir: Vec3::new(dx, dy, dz),
+                jump_required,
+                encounters,
+            });
+        }
+
+        let perch_len = read_u32(&mut pos)? as usize;
+        let mut perches = Vec::with_capacity(perch_len.min(256));
+        for _ in 0..perch_len {
+            let px = read_f32(&mut pos)?;
+            let py = read_f32(&mut pos)?;
+            let pz = read_f32(&mut pos)?;
+            let score = read_f32(&mut pos)?;
+            let uses = read_u32(&mut pos)?;
+            perches.push(PerchRecord {
+                position: Vec3::new(px, py, pz),
+                score,
+                uses,
+            });
         }
 
         Ok(Self {
@@ -170,6 +357,9 @@ impl TacticalMemory {
             width,
             height,
             danger,
+            human_routes,
+            stuck_escapes,
+            perches,
         })
     }
 
