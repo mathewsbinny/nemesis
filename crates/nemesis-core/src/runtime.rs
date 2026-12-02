@@ -278,6 +278,9 @@ impl NemesisRuntime {
     }
 
     fn update_lifecycles(&mut self) {
+        let mut to_register = Vec::new();
+        let mut to_unregister = Vec::new();
+
         for record in self.agents.iter_mut() {
             let flags = self
                 .components
@@ -291,16 +294,30 @@ impl NemesisRuntime {
                 .get(record.entity_id)
                 .map_or(0.0, |h| h.current);
 
+            let prev = record.state;
             if !flags.contains(EntityStateFlags::ALIVE)
                 || hp <= 0.0
                 || flags.contains(EntityStateFlags::INCAPACITATED)
             {
                 record.state = AgentLifecycleState::Incapacitated;
+                if prev != AgentLifecycleState::Incapacitated {
+                    to_unregister.push(record.agent_id);
+                }
             } else if record.state == AgentLifecycleState::Spawned
                 || record.state == AgentLifecycleState::Incapacitated
             {
                 record.state = AgentLifecycleState::Active;
+                if prev == AgentLifecycleState::Incapacitated {
+                    to_register.push(record.agent_id);
+                }
             }
+        }
+
+        for id in to_unregister {
+            self.replan_scheduler.unregister(id);
+        }
+        for id in to_register {
+            self.replan_scheduler.register(id);
         }
     }
 

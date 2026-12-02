@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/nemesis-proto",
     "crates/nemesis-core",
+    "crates/nemesis-nav",
+    "crates/nemesis-ai",
     "crates/nemesis-sim",
 ]
 

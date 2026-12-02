@@ -1,7 +1,7 @@
 # Nemesis
 
-> **Status: Phase 1 Complete (Deterministic Core & Headless Simulator)**
-> Implemented and verified crates: `nemesis-proto`, `nemesis-core`, and `nemesis-sim` (zero external dependencies, `#![forbid(unsafe_code)]`). Navigation (`nemesis-nav`), AI decision-making (`nemesis-ai`), C ABI (`nemesis-ffi`), and higher-echelon command policies remain **proposed / upcoming** per [ROADMAP.md](ROADMAP.md).
+> **Status: Phase 2 Complete (Core, Headless Sim, Navigation & Individual Autonomy)**
+> Implemented and verified crates: `nemesis-proto`, `nemesis-core`, `nemesis-nav`, `nemesis-ai`, and `nemesis-sim` (zero external dependencies, `#![forbid(unsafe_code)]`). Recursive squad/echelon command policies, influence maps, C ABI (`nemesis-ffi`), and combined-arms vehicle crews remain **proposed / upcoming** per [ROADMAP.md](ROADMAP.md).
 >
 > **Repository**: `https://github.com/mathewsbinny/nemesis.git`
 

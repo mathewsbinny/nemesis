@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 
 use nemesis_proto::{
-    Aabb, EntityId, EntitySpawn, EntityStateFlags, EntityUpdate, FactionId, LocomotionDomain,
-    ObstacleDelta, ObstacleId, Tick, Transform, Vec3, WorldEvent, WorldStepInput, WorldStepOutput,
+    Aabb, ActionFlags, EntityId, EntitySpawn, EntityStateFlags, EntityUpdate, FactionId,
+    LocomotionDomain, ObstacleDelta, ObstacleId, Ray, Tick, Transform, Vec3, WorldEvent,
+    WorldStepInput, WorldStepOutput,
 };
 
 /// Authoritative entity record owned by the synthetic simulator.
@@ -19,6 +20,7 @@ pub struct SimEntity {
     pub max_health: f32,
     pub flags: EntityStateFlags,
     pub autonomous: bool,
+    pub fire_cooldown_ticks: u32,
 }
 
 /// Scheduled world mutation fired at a specific simulation tick.
@@ -39,6 +41,7 @@ pub struct SimArena {
     obstacles: BTreeMap<ObstacleId, (Aabb, bool, bool)>,
     pending_spawns: Vec<EntitySpawn>,
     pending_obstacle_deltas: Vec<ObstacleDelta>,
+    pending_events: Vec<WorldEvent>,
     triggers: Vec<ScheduledTrigger>,
 }
 
@@ -52,6 +55,7 @@ impl SimArena {
             obstacles: BTreeMap::new(),
             pending_spawns: Vec::new(),
             pending_obstacle_deltas: Vec::new(),
+            pending_events: Vec::new(),
             triggers: Vec::new(),
         }
     }
@@ -89,6 +93,7 @@ impl SimArena {
             max_health,
             flags: EntityStateFlags::ALIVE,
             autonomous,
+            fire_cooldown_ticks: 0,
         };
         self.entities.insert(id, entity);
         self.pending_spawns.push(EntitySpawn {
@@ -140,6 +145,7 @@ impl SimArena {
         input
             .obstacle_deltas
             .append(&mut self.pending_obstacle_deltas);
+        input.events.append(&mut self.pending_events);
 
         for trig in &self.triggers {
             if trig.tick == tick {
@@ -177,9 +183,17 @@ impl SimArena {
         input
     }
 
-    /// Integrates Nemesis's emitted `AgentCommand`s into the synthetic world.
+    /// Integrates Nemesis's emitted `AgentCommand`s into the synthetic world (kinematics + combat).
     pub fn apply_step_output(&mut self, output: &WorldStepOutput) {
         let dt = self.dt_seconds;
+
+        // Decrement weapon cooldowns deterministically.
+        for ent in self.entities.values_mut() {
+            ent.fire_cooldown_ticks = ent.fire_cooldown_ticks.saturating_sub(1);
+        }
+
+        // 1. Movement & orientation integration.
+        let mut shooters: Vec<(EntityId, FactionId, Vec3, Vec3)> = Vec::new();
         for cmd in &output.commands {
             let Some(ent) = self.entities.get_mut(&cmd.entity_id) else {
                 continue;
@@ -215,6 +229,77 @@ impl SimArena {
             let aim = cmd.aim_dir.normalize_or_zero();
             if aim.length_sq() > 1e-6 {
                 ent.transform.yaw_rad = aim.y.atan2(aim.x);
+            }
+
+            if (cmd.actions.0 & ActionFlags::FIRE_PRIMARY.0) != 0 && ent.fire_cooldown_ticks == 0 {
+                ent.fire_cooldown_ticks = 8; // ~3.75 shots/sec at 30 Hz
+                let fire_dir = if aim.length_sq() > 1e-6 {
+                    aim
+                } else {
+                    Vec3::new(ent.transform.yaw_rad.cos(), ent.transform.yaw_rad.sin(), 0.0)
+                };
+                shooters.push((ent.id, ent.faction, ent.transform.position, fire_dir));
+            }
+        }
+
+        // 2. Deterministic hitscan/LOS combat resolution.
+        for (shooter_id, shooter_faction, origin, fire_dir) in shooters {
+            self.pending_events.push(WorldEvent::SoundEmitted {
+                source: Some(shooter_id),
+                position: origin,
+                loudness: 1.0,
+            });
+
+            let mut best_target: Option<(EntityId, f32, Vec3)> = None;
+            for (&cand_id, cand) in &self.entities {
+                if cand_id == shooter_id
+                    || cand.faction == shooter_faction
+                    || !cand.flags.contains(EntityStateFlags::ALIVE)
+                {
+                    continue;
+                }
+                let delta = cand.transform.position - origin;
+                let dist = delta.length();
+                if !(0.1..=45.0).contains(&dist) {
+                    continue;
+                }
+                let to_target = delta.scale(1.0 / dist);
+                // Aim alignment cone (~18 deg).
+                if to_target.dot(fire_dir) < 0.95 {
+                    continue;
+                }
+                // Check sight occlusion against arena obstacles.
+                let occluded = Ray::from_segment(origin, cand.transform.position).is_some_and(|r| {
+                    self.obstacles
+                        .values()
+                        .any(|(aabb, blocks_sight, _)| *blocks_sight && aabb.intersect_ray(r).is_some())
+                });
+                if occluded {
+                    continue;
+                }
+                let closer = match best_target {
+                    Some((_, prev_d, _)) => dist < prev_d,
+                    None => true,
+                };
+                if closer {
+                    best_target = Some((cand_id, dist, cand.transform.position));
+                }
+            }
+
+            if let Some((victim_id, _, impact_pos)) = best_target
+                && let Some(victim) = self.entities.get_mut(&victim_id)
+            {
+                let damage = 20.0;
+                victim.health = (victim.health - damage).max(0.0);
+                if victim.health <= 0.0 {
+                    victim.flags = EntityStateFlags::NONE;
+                }
+                self.pending_events.push(WorldEvent::DamageTaken {
+                    victim: victim_id,
+                    attacker: Some(shooter_id),
+                    amount: damage,
+                    impact_pos,
+                });
             }
         }
     }

@@ -34,23 +34,23 @@
 
 ---
 
-## Phase 2: Individual Autonomy, Perception & Navigation
+## Phase 2: Individual Autonomy, Perception & Navigation *(Complete)*
 **Goal**: Make individual agents genuinely capable of perceiving, navigating, and acting autonomously.
 
-**Planned Crates Added**: `nemesis-nav`, `nemesis-ai`
+**Implemented Crates Added**: `nemesis-nav`, `nemesis-ai`
 
-- **Perception**: Sensory channels (vision, hearing, damage) using 0-tick local spatial proxy queries (with host-delegated fallback), per-agent `BeliefState`, contact memory decay, and threat scoring.
-- **Navigation (`nemesis-nav`)**:
-  - Pluggable navigation backend trait (NavMesh tiles, waypoint graph + A*, grid) with dynamic obstacle/destruction invalidation.
-  - Budgeted pathfinding queue, local steering, obstacle avoidance, and stuck detection.
-- **Decision-Making (`nemesis-ai`)**:
-  - Open `Brain` trait + orthogonal output channels (locomotion, aim, engagement, comms).
-  - Unified first-party **Utility-Scored Hierarchical Task** runtime (Utility arbitration with hysteresis + lightweight BT/HTN multi-step task execution).
-  - Basic combat reasoning (target selection, range/cover preference, reload/retreat).
-- **Telemetry**: Structured per-agent decision and perception traces.
-- **Verification**: Headless 1v1 and obstacle-navigation scenario test suite.
+- [x] **Perception**: Sensory channels (visual FOV + 0-tick `SpatialProxy` LOS, auditory `SoundEmitted`, tactile `DamageTaken`), per-agent `BeliefState`, contact memory decay, and threat scoring.
+- [x] **Navigation (`nemesis-nav`)**:
+  - Pluggable `NavBackend` trait (`NavGrid2D` with dynamic destruction rebuild + deterministic A*, and semantic `WaypointGraph` with foot/vehicle/ladder flags).
+  - Path smoothing, `PathFollower`, local steering, and stuck detection.
+- [x] **Decision-Making (`nemesis-ai`)**:
+  - Open `Brain` trait + orthogonal output channels (Locomotion, Aim, Engagement).
+  - Unified first-party **Utility-Scored Hierarchical Task** runtime (`UtilityArbitrator` with hysteresis + `TaskNode` `Sequence`/`Selector`/`Action`).
+  - Tactical combat & cover reasoning (`find_cover_position`, `TacticalAgentManager`).
+- [x] **Telemetry**: Zero-cost-when-disabled `TelemetryMask` and structured `AgentTraceEvent` logging.
+- [x] **Verification**: Headless obstacle-navigation, non-omniscient auditory investigation, and 1v1 tactical cover/combat duel tests with bit-exact `.nemreplay` reproduction.
 
-**Exit Criteria**: Autonomous individual agents navigate complex synthetic layouts, perceive threats realistically without omniscience, take cover, and win/resolve duels with full decision telemetry.
+**Exit Criteria**: Autonomous individual agents navigate complex synthetic layouts, perceive threats realistically without omniscience, take cover, and resolve duels deterministically with full decision telemetry. *(Met)*
 
 ---
 

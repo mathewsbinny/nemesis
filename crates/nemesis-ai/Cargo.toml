@@ -1,0 +1,15 @@
+[package]
+name = "nemesis-ai"
+description = "Per-agent perception, belief states, orthogonal control channels, unified Utility + Hierarchical Task decision engine, and combat reasoning for Nemesis."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nemesis-proto = { path = "../nemesis-proto" }
+nemesis-core = { path = "../nemesis-core" }
+nemesis-nav = { path = "../nemesis-nav" }
+
+[lints]
+workspace = true
