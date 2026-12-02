@@ -103,3 +103,16 @@
 - [ ] GUI/Web visual replay timeline viewer and optional sandboxed scripting remain future ecosystem extensions driven by real downstream integrations.
 
 **Exit Criteria**: Parallel execution matches single-threaded hashes bit-for-bit at scale; replay inspector loads and summarizes `.nemreplay` files cleanly. *(Met)*
+
+---
+
+## Phase 7: Tactical Learning & Persistent Experience Memory *(Complete)*
+**Goal**: Enable deterministic in-match and cross-match tactical learning without heavy ML runtime dependencies.
+
+- [x] Cost-aware A* pathfinding (`NavGrid2D::find_path_with_cost`) in `nemesis-nav`.
+- [x] Persistent spatial kill-zone memory (`TacticalMemory`) with versioned binary codec (`encode`/`decode`) integrated into `TacticalAgentManager` so agents learn from combat damage and detour around proven ambush zones within and across matches.
+- [x] Deterministic online squad tactic learner (`TacticalBandit`, EMA + UCB1) and commander-level `OpponentModel` tracking recurring enemy pressure per zone.
+- [x] C ABI squad orchestration hooks (`nemesis_world_create_squad`, `nemesis_world_assign_squad`) in `nemesis-ffi` and `nemesis.h`.
+- [x] Headless cross-match learning tests (`phase7_learning.rs`).
+
+**Exit Criteria**: Agents learn kill-zones from combat damage, persist memory across matches, and detour around learned ambush zones deterministically. *(Met)*

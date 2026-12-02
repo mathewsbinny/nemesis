@@ -129,6 +129,18 @@ NemesisStatus nemesis_world_set_objective(
     NemesisVec3 objective
 );
 
+NemesisStatus nemesis_world_create_squad(
+    NemesisWorld* world,
+    uint16_t faction_id,
+    uint64_t* out_squad_id
+);
+
+NemesisStatus nemesis_world_assign_squad(
+    NemesisWorld* world,
+    uint32_t agent_index,
+    uint64_t squad_id_raw
+);
+
 NemesisStatus nemesis_world_step(
     NemesisWorld* world,
     const NemesisStepInput* input,

@@ -121,45 +121,18 @@ impl NavGrid2D {
         }
         None
     }
-}
-
-#[derive(Copy, Clone, Eq, PartialEq)]
-struct OpenNode {
-    /// Fixed-point millicost (`f_score * 1000`) for exact deterministic ordering.
-    f_milli: u64,
-    /// Deterministic tie-breaker (`y * width + x`).
-    cell_idx: usize,
-}
-
-impl Ord for OpenNode {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Reverse for min-heap behavior in `BinaryHeap`.
-        other
-            .f_milli
-            .cmp(&self.f_milli)
-            .then_with(|| other.cell_idx.cmp(&self.cell_idx))
-    }
-}
-
-impl PartialOrd for OpenNode {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl NavBackend for NavGrid2D {
-    fn is_traversable(&self, point: Vec3, domain: LocomotionDomain) -> bool {
-        if matches!(
-            domain,
-            LocomotionDomain::RotaryAir | LocomotionDomain::FixedWingAir
-        ) {
-            return true;
-        }
-        self.world_to_cell(point)
-            .is_some_and(|(x, y)| !self.is_cell_blocked(x, y))
-    }
-
-    fn find_path(&self, start: Vec3, goal: Vec3, domain: LocomotionDomain) -> Option<NavPath> {
+    /// Deterministic 8-connected A* pathfinder with an optional per-cell extra traversal cost
+    /// callback (e.g., learned kill-zone danger or enemy threat influence).
+    pub fn find_path_with_cost<F>(
+        &self,
+        start: Vec3,
+        goal: Vec3,
+        domain: LocomotionDomain,
+        extra_cost: F,
+    ) -> Option<NavPath>
+    where
+        F: Fn(Vec3) -> f32,
+    {
         if matches!(
             domain,
             LocomotionDomain::RotaryAir | LocomotionDomain::FixedWingAir
@@ -240,7 +213,6 @@ impl NavBackend for NavGrid2D {
                 if ux >= self.width || uy >= self.height || self.is_cell_blocked(ux, uy) {
                     continue;
                 }
-                // Prevent diagonal corner cutting through solid walls.
                 if dx != 0
                     && dy != 0
                     && (self.is_cell_blocked(ux, cy) || self.is_cell_blocked(cx, uy))
@@ -249,7 +221,8 @@ impl NavBackend for NavGrid2D {
                 }
 
                 let n_idx = uy * self.width + ux;
-                let tentative_g = cur_g + step_cost;
+                let penalty = extra_cost(self.cell_center(ux, uy)).max(0.0);
+                let tentative_g = cur_g + step_cost + penalty;
                 if tentative_g < g_score.get(&n_idx).copied().unwrap_or(f32::MAX) {
                     came_from.insert(n_idx, current.cell_idx);
                     g_score.insert(n_idx, tentative_g);
@@ -263,6 +236,47 @@ impl NavBackend for NavGrid2D {
         }
 
         None
+    }
+}
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+struct OpenNode {
+    /// Fixed-point millicost (`f_score * 1000`) for exact deterministic ordering.
+    f_milli: u64,
+    /// Deterministic tie-breaker (`y * width + x`).
+    cell_idx: usize,
+}
+
+impl Ord for OpenNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Reverse for min-heap behavior in `BinaryHeap`.
+        other
+            .f_milli
+            .cmp(&self.f_milli)
+            .then_with(|| other.cell_idx.cmp(&self.cell_idx))
+    }
+}
+
+impl PartialOrd for OpenNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl NavBackend for NavGrid2D {
+    fn is_traversable(&self, point: Vec3, domain: LocomotionDomain) -> bool {
+        if matches!(
+            domain,
+            LocomotionDomain::RotaryAir | LocomotionDomain::FixedWingAir
+        ) {
+            return true;
+        }
+        self.world_to_cell(point)
+            .is_some_and(|(x, y)| !self.is_cell_blocked(x, y))
+    }
+
+    fn find_path(&self, start: Vec3, goal: Vec3, domain: LocomotionDomain) -> Option<NavPath> {
+        self.find_path_with_cost(start, goal, domain, |_| 0.0)
     }
 }
 

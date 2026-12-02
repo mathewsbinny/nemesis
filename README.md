@@ -1,7 +1,7 @@
 # Nemesis
 
-> **Status: Phases 0–6 Complete (Foundational Implementation Verified)**
-> All six roadmap phases are implemented and verified across six workspace crates (`nemesis-proto`, `nemesis-core`, `nemesis-nav`, `nemesis-ai`, `nemesis-sim`, `nemesis-ffi`) with **zero external dependencies**, `#![forbid(unsafe_code)]` across all core crates, and isolated audited `unsafe` strictly inside `nemesis-ffi`.
+> **Status: Phases 0–7 Complete (Core, Autonomy, Command, C ABI, Parallel Scale & Tactical Learning Verified)**
+> All seven roadmap phases are implemented and verified across six workspace crates (`nemesis-proto`, `nemesis-core`, `nemesis-nav`, `nemesis-ai`, `nemesis-sim`, `nemesis-ffi`) with **zero external dependencies**, `#![forbid(unsafe_code)]` across all core crates, and isolated audited `unsafe` strictly inside `nemesis-ffi`.
 >
 > **Repository**: `https://github.com/mathewsbinny/nemesis.git`
 

@@ -13,6 +13,7 @@ use crate::channels::AgentIntents;
 use crate::command::{CommandGraph, MissionType, Report, ReportKind, RulesOfEngagement};
 use crate::decision::{TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
 use crate::influence::InfluenceMap2D;
+use crate::learning::{MemoryError, TacticalBandit, TacticalMemory};
 use crate::perception::{BeliefState, ContactSource, SensorConfig};
 use crate::squad::{CoverQuery, CoverReservationTable, SquadPolicy};
 use crate::telemetry::{AgentTraceEvent, TelemetryLog, TelemetryMask};
@@ -113,6 +114,8 @@ pub struct TacticalAgentManager {
     squad_units: Vec<CommandNodeId>,
     squad_policy: SquadPolicy,
     influence_maps: BTreeMap<FactionId, InfluenceMap2D>,
+    tactical_memories: BTreeMap<FactionId, TacticalMemory>,
+    tactical_bandits: BTreeMap<FactionId, TacticalBandit>,
     cover_reservations: CoverReservationTable,
     last_command_tick: Option<Tick>,
     telemetry: TelemetryLog,
@@ -142,10 +145,42 @@ impl TacticalAgentManager {
             squad_units: Vec::new(),
             squad_policy: SquadPolicy::default(),
             influence_maps: BTreeMap::new(),
+            tactical_memories: BTreeMap::new(),
+            tactical_bandits: BTreeMap::new(),
             cover_reservations: CoverReservationTable::new(2.0),
             last_command_tick: None,
             telemetry: TelemetryLog::new(telemetry_mask),
         }
+    }
+
+    /// Exports learned spatial kill-zone memory for `faction` as versioned bytes.
+    pub fn export_tactical_memory(&self, faction: FactionId) -> Option<Vec<u8>> {
+        self.tactical_memories.get(&faction).map(TacticalMemory::encode)
+    }
+
+    /// Imports persisted spatial kill-zone memory for `faction` (enabling cross-match learning).
+    pub fn import_tactical_memory(
+        &mut self,
+        faction: FactionId,
+        bytes: &[u8],
+    ) -> Result<(), MemoryError> {
+        let mem = TacticalMemory::decode(bytes)?;
+        self.tactical_memories.insert(faction, mem);
+        Ok(())
+    }
+
+    /// Returns a mutable reference to `faction`'s spatial `TacticalMemory`.
+    pub fn tactical_memory_mut(&mut self, faction: FactionId) -> &mut TacticalMemory {
+        let bounds = self.bounds;
+        let cell = (self.cell_size * 2.0).max(2.0);
+        self.tactical_memories
+            .entry(faction)
+            .or_insert_with(|| TacticalMemory::new(bounds, cell))
+    }
+
+    /// Returns a mutable reference to `faction`'s online `TacticalBandit`.
+    pub fn tactical_bandit_mut(&mut self, faction: FactionId) -> &mut TacticalBandit {
+        self.tactical_bandits.entry(faction).or_default()
     }
 
     /// Creates a new squad-level `CommandNode` for `faction`.
@@ -203,6 +238,27 @@ impl TacticalAgentManager {
             return;
         }
         self.last_command_tick = Some(world.tick);
+
+        // Online kill-zone learning: record incoming combat damage into the victim faction's
+        // TacticalMemory so subsequent pathfinding routes around proven ambush zones.
+        for ev in world.events {
+            if let nemesis_proto::WorldEvent::DamageTaken {
+                victim,
+                amount,
+                impact_pos,
+                ..
+            } = *ev
+                && let Some(&faction) = world.components.factions.get(victim)
+            {
+                let bounds = self.bounds;
+                let cell = (self.cell_size * 2.0).max(2.0);
+                let mem = self
+                    .tactical_memories
+                    .entry(faction)
+                    .or_insert_with(|| TacticalMemory::new(bounds, cell));
+                mem.record_danger(impact_pos, 4.0, (amount / 10.0).clamp(0.5, 6.0));
+            }
+        }
 
         if self.squad_units.is_empty() {
             return;
@@ -366,6 +422,7 @@ struct TaskExecCtx<'a> {
     follower: &'a mut PathFollower,
     active_goal: &'a mut Option<Vec3>,
     nav: &'a NavGrid2D,
+    memory: Option<&'a TacticalMemory>,
     intents: &'a mut AgentIntents,
 }
 
@@ -379,7 +436,13 @@ fn task_plan_if_needed(ctx: &mut TaskExecCtx<'_>) -> TaskStatus {
     };
     let needs_plan = goal_changed || !ctx.follower.has_active_path() || ctx.follower.is_stuck();
     if needs_plan && (ctx.force_replan || !ctx.follower.has_active_path() || goal_changed) {
-        if let Some(path) = ctx.nav.find_path(ctx.my_pos, goal, ctx.domain) {
+        let mem = ctx.memory;
+        if let Some(path) = ctx
+            .nav
+            .find_path_with_cost(ctx.my_pos, goal, ctx.domain, |p| {
+                mem.map_or(0.0, |m| m.danger_penalty_at(p))
+            })
+        {
             ctx.follower.set_path(path);
             *ctx.active_goal = Some(goal);
             TaskStatus::Succeeded
@@ -665,6 +728,7 @@ impl AgentController for TacticalAgentManager {
             follower: &mut st.follower,
             active_goal: &mut st.active_goal,
             nav,
+            memory: self.tactical_memories.get(&my_faction),
             intents: &mut intents,
         };
         let _ = move_task.tick(&mut ctx);

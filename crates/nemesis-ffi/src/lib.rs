@@ -9,9 +9,9 @@ use core::slice;
 use nemesis_ai::{SensorConfig, TacticalAgentManager, TelemetryMask};
 use nemesis_core::{NemesisRuntime, RuntimeConfig, WorkBudget};
 use nemesis_proto::{
-    Aabb, AgentCommand, CURRENT_PROTOCOL_VERSION, EntityId, EntitySpawn, EntityStateFlags,
-    EntityUpdate, FactionId, HostCapabilities, LocomotionDomain, ObstacleDelta, ObstacleId,
-    ProtocolVersion, Tick, Transform, Vec3, WorldSeed, WorldStepInput,
+    Aabb, AgentCommand, CURRENT_PROTOCOL_VERSION, CommandNodeId, EntityId, EntitySpawn,
+    EntityStateFlags, EntityUpdate, FactionId, HostCapabilities, LocomotionDomain, ObstacleDelta,
+    ObstacleId, ProtocolVersion, Tick, Transform, Vec3, WorldSeed, WorldStepInput,
 };
 
 /// Current C ABI major/minor version (packed as `(major << 16) | minor`).
@@ -287,6 +287,49 @@ pub unsafe extern "C" fn nemesis_world_set_objective(
     // SAFETY: Caller guarantees `world` is valid and exclusively borrowed for this call.
     let w = unsafe { &mut *world };
     w.manager.set_objective(agent_index, objective.into());
+    NemesisStatus::Ok
+}
+
+/// Creates a squad-level `CommandNode` for `faction_id` and writes its raw handle to `out_squad_id`.
+///
+/// # Safety
+/// `world` and `out_squad_id` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_create_squad(
+    world: *mut NemesisWorld,
+    faction_id: u16,
+    out_squad_id: *mut u64,
+) -> NemesisStatus {
+    if world.is_null() || out_squad_id.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees valid pointers.
+    let w = unsafe { &mut *world };
+    let squad = w.manager.create_squad(FactionId(faction_id));
+    // SAFETY: Caller guarantees `out_squad_id` is non-null and writable.
+    unsafe {
+        *out_squad_id = squad.to_raw();
+    }
+    NemesisStatus::Ok
+}
+
+/// Assigns an agent (by `agent_index`) to a squad `CommandNode` created by `nemesis_world_create_squad`.
+///
+/// # Safety
+/// `world` must be a valid non-null pointer returned by `nemesis_world_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_assign_squad(
+    world: *mut NemesisWorld,
+    agent_index: u32,
+    squad_id_raw: u64,
+) -> NemesisStatus {
+    if world.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees `world` is valid and exclusively borrowed.
+    let w = unsafe { &mut *world };
+    w.manager
+        .assign_agent_to_squad(agent_index, CommandNodeId::from_raw(squad_id_raw));
     NemesisStatus::Ok
 }
 
