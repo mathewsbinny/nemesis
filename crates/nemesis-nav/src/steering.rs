@@ -1,8 +1,32 @@
-//! Local path following, obstacle-aware steering, and stuck detection.
+//! Local path following, anti-clumping separation steering, and stuck detection.
 
 use nemesis_proto::Vec3;
 
 use crate::backend::NavPath;
+
+/// Computes a deterministic horizontal separation vector pushing `self_pos` away from nearby
+/// `neighbors` within `min_separation` meters (prevents squadmates clumping in corridors).
+pub fn compute_separation(self_pos: Vec3, neighbors: &[Vec3], min_separation: f32) -> Vec3 {
+    if min_separation <= 1e-4 {
+        return Vec3::ZERO;
+    }
+    let mut push = Vec3::ZERO;
+    for &other in neighbors {
+        let delta = Vec3::new(self_pos.x - other.x, self_pos.y - other.y, 0.0);
+        let dist = delta.length();
+        if dist > 1e-4 && dist < min_separation {
+            let strength = (min_separation - dist) / min_separation;
+            push = push + delta.scale(strength / dist);
+        }
+    }
+    push.normalize_or_zero()
+}
+
+/// Blends desired path-following direction with local separation force.
+pub fn blend_steering(path_dir: Vec3, separation: Vec3, separation_weight: f32) -> Vec3 {
+    let w = separation_weight.clamp(0.0, 1.0);
+    (path_dir.scale(1.0 - w) + separation.scale(w)).normalize_or_zero()
+}
 
 /// Tracks progress along a `NavPath` and detects when an agent is stuck.
 #[derive(Clone, Debug)]
@@ -82,5 +106,18 @@ impl PathFollower {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separation_pushes_clumped_agents_apart() {
+        let a = Vec3::new(0.0, 0.0, 1.0);
+        let b = Vec3::new(0.5, 0.0, 1.0);
+        let sep = compute_separation(a, &[b], 2.0);
+        assert!(sep.x < -0.9, "expected separation away from +X neighbor; got {sep:?}");
     }
 }

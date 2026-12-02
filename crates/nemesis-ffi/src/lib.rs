@@ -6,7 +6,7 @@
 
 use core::slice;
 
-use nemesis_ai::{SensorConfig, TacticalAgentManager, TelemetryMask, ZoneObjective};
+use nemesis_ai::{SensorConfig, SkillTier, TacticalAgentManager, TelemetryMask, ZoneObjective};
 use nemesis_core::{NemesisRuntime, RuntimeConfig, WorkBudget};
 use nemesis_nav::{PolyFlags, PolyId};
 use nemesis_proto::{
@@ -331,6 +331,28 @@ pub unsafe extern "C" fn nemesis_world_set_objective(
     // SAFETY: Caller guarantees `world` is valid and exclusively borrowed for this call.
     let w = unsafe { &mut *world };
     w.manager.set_objective(agent_index, objective.into());
+    NemesisStatus::Ok
+}
+
+/// Assigns a skill tier (`0=Recruit, 1=Regular, 2=Veteran, 3=Elite`) to an agent index.
+///
+/// # Safety
+/// `world` must be a valid non-null pointer returned by `nemesis_world_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_set_skill_tier(
+    world: *mut NemesisWorld,
+    agent_index: u32,
+    skill_tier: u8,
+) -> NemesisStatus {
+    if world.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    let Some(tier) = SkillTier::from_u8(skill_tier) else {
+        return NemesisStatus::InvalidArgument;
+    };
+    // SAFETY: Caller guarantees `world` is valid and exclusively borrowed.
+    let w = unsafe { &mut *world };
+    w.manager.set_skill_tier(agent_index, tier);
     NemesisStatus::Ok
 }
 

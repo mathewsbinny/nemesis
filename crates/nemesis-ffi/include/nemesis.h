@@ -155,6 +155,12 @@ NemesisStatus nemesis_world_set_objective(
     NemesisVec3 objective
 );
 
+NemesisStatus nemesis_world_set_skill_tier(
+    NemesisWorld* world,
+    uint32_t agent_index,
+    uint8_t skill_tier /* 0=Recruit, 1=Regular, 2=Veteran, 3=Elite */
+);
+
 NemesisStatus nemesis_world_create_squad(
     NemesisWorld* world,
     uint16_t faction_id,

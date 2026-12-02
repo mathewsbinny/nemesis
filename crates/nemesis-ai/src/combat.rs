@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use nemesis_core::{AgentController, AgentRecord, DeterministicRng, SpatialProxy, WorldView};
-use nemesis_nav::{NavBackend, NavGrid2D, NavMesh, PathFollower};
+use nemesis_nav::{
+    NavBackend, NavGrid2D, NavMesh, PathFollower, blend_steering, compute_separation,
+};
 use nemesis_proto::{
     Aabb, AgentCommand, AgentId, CommandNodeId, EntityStateFlags, FactionId, LocomotionDomain,
     Tick, Vec3, ZoneId,
@@ -14,6 +16,7 @@ use crate::command::{CommandGraph, MissionType, Report, ReportKind, RulesOfEngag
 use crate::decision::{TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
 use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
+use crate::motor::{Aimer, SkillTier, WeaponTracker};
 use crate::perception::{BeliefState, ContactSource, SensorConfig};
 use crate::squad::{CoverQuery, CoverReservationTable, SquadPolicy};
 use crate::strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective};
@@ -80,16 +83,20 @@ struct PerAgentState {
     belief: BeliefState,
     arbitrator: UtilityArbitrator<TacticalIntent>,
     follower: PathFollower,
+    aimer: Aimer,
+    weapon: WeaponTracker,
     active_goal: Option<Vec3>,
     objective: Option<Vec3>,
 }
 
 impl PerAgentState {
-    fn new(objective: Option<Vec3>) -> Self {
+    fn new(objective: Option<Vec3>, skill: SkillTier) -> Self {
         Self {
             belief: BeliefState::new(),
             arbitrator: UtilityArbitrator::new(0.12),
             follower: PathFollower::new(0.8, 15),
+            aimer: Aimer::new(skill.profile()),
+            weapon: WeaponTracker::default(),
             active_goal: None,
             objective,
         }
@@ -111,6 +118,7 @@ pub struct TacticalAgentManager {
     last_obstacle_count: usize,
     agents: BTreeMap<AgentId, PerAgentState>,
     default_objectives: BTreeMap<u32, Vec3>,
+    skill_overrides: BTreeMap<u32, SkillTier>,
     command_graph: CommandGraph,
     squad_assignments: BTreeMap<u32, CommandNodeId>,
     commander_units: Vec<CommandNodeId>,
@@ -150,6 +158,7 @@ impl TacticalAgentManager {
             last_obstacle_count: usize::MAX,
             agents: BTreeMap::new(),
             default_objectives: BTreeMap::new(),
+            skill_overrides: BTreeMap::new(),
             command_graph: CommandGraph::new(),
             squad_assignments: BTreeMap::new(),
             commander_units: Vec::new(),
@@ -294,6 +303,16 @@ impl TacticalAgentManager {
     #[inline]
     pub fn cover_reservations(&self) -> &CoverReservationTable {
         &self.cover_reservations
+    }
+
+    /// Assigns a skill tier (`Recruit`, `Regular`, `Veteran`, `Elite`) to an agent index.
+    pub fn set_skill_tier(&mut self, agent_index: u32, tier: SkillTier) {
+        self.skill_overrides.insert(agent_index, tier);
+        for (&id, st) in &mut self.agents {
+            if id.index() == agent_index {
+                st.aimer.profile = tier.profile();
+            }
+        }
     }
 
     /// Assigns a patrol/navigation objective to an agent index.
@@ -614,7 +633,7 @@ impl AgentController for TacticalAgentManager {
     fn decide(
         &mut self,
         agent: &AgentRecord,
-        _rng: &mut DeterministicRng,
+        rng: &mut DeterministicRng,
         world: &WorldView<'_>,
         is_budgeted_replan: bool,
     ) -> AgentCommand {
@@ -667,10 +686,39 @@ impl AgentController for TacticalAgentManager {
             .unwrap_or_default();
 
         let default_obj = self.default_objectives.get(&agent.agent_id.index()).copied();
+        let skill = self
+            .skill_overrides
+            .get(&agent.agent_id.index())
+            .copied()
+            .unwrap_or(SkillTier::Regular);
         let st = self
             .agents
             .entry(agent.agent_id)
-            .or_insert_with(|| PerAgentState::new(default_obj));
+            .or_insert_with(|| PerAgentState::new(default_obj, skill));
+
+        // Tick weapon cooldown, reload timer, and suppression decay.
+        st.weapon.tick_decay();
+        for ev in world.events {
+            match *ev {
+                nemesis_proto::WorldEvent::DamageTaken { victim, .. }
+                    if victim == agent.entity_id =>
+                {
+                    st.weapon.add_suppression(0.45);
+                }
+                nemesis_proto::WorldEvent::SoundEmitted {
+                    source,
+                    position,
+                    loudness,
+                } if source != Some(agent.entity_id)
+                    && source.and_then(|s| world.components.factions.get(s).copied())
+                        != Some(my_faction)
+                    && my_pos.distance(position) <= 18.0 * loudness.max(0.5) =>
+                {
+                    st.weapon.add_suppression(0.15);
+                }
+                _ => {}
+            }
+        }
 
         // 1. Update non-omniscient BeliefState from local sensors + squad radio reports.
         st.belief
@@ -707,9 +755,13 @@ impl AgentController for TacticalAgentManager {
             return AgentIntents::default().into_command(agent.agent_id, agent.entity_id);
         };
 
-        // 2. Utility Arbitration ("What" to do), with deconflicted cover reservation.
+        // 2. Utility Arbitration ("What" to do), with deconflicted cover reservation,
+        // reload-in-cover desire, and suppression pressure.
         let recently_hit = st.belief.recently_damaged(world.tick, 45);
-        let need_cover_check = primary.is_some() && (health_ratio < 0.70 || recently_hit);
+        let reloading_or_empty = st.weapon.is_reloading() || st.weapon.needs_reload();
+        let high_suppression = st.weapon.suppression >= 0.4;
+        let need_cover_check =
+            primary.is_some() && (health_ratio < 0.70 || recently_hit || reloading_or_empty || high_suppression);
         let cover_pos = if need_cover_check {
             primary.and_then(|p| {
                 self.cover_reservations.claim_cover(
@@ -730,8 +782,14 @@ impl AgentController for TacticalAgentManager {
         };
 
         let risk_mod = active_order.map_or(0.0, |o| o.acceptable_risk * 0.25);
+        let reload_bonus = if reloading_or_empty { 0.45 } else { 0.0 };
         let take_cover_score = if cover_pos.is_some() && need_cover_check {
-            (0.55 + (1.0 - health_ratio) * 0.75 + if recently_hit { 0.40 } else { 0.0 } - risk_mod)
+            (0.55
+                + (1.0 - health_ratio) * 0.75
+                + if recently_hit { 0.40 } else { 0.0 }
+                + st.weapon.suppression * 0.35
+                + reload_bonus
+                - risk_mod)
                 .max(0.0)
         } else {
             0.0
@@ -799,7 +857,8 @@ impl AgentController for TacticalAgentManager {
         // 3. Hierarchical Task Execution ("How") across orthogonal channels.
         let mut intents = AgentIntents::default();
 
-        // Aim & Engagement channels (respecting Order ROE).
+        // Aim & Engagement channels using human-like Aimer (reaction delay, slew-rate, lead, jitter)
+        // and WeaponTracker (ammo, reload-in-cover, ROE).
         let roe = active_order.map_or(RulesOfEngagement::WeaponsFree, |o| o.roe);
         let allowed_to_fire = match roe {
             RulesOfEngagement::WeaponsFree => true,
@@ -807,12 +866,33 @@ impl AgentController for TacticalAgentManager {
             RulesOfEngagement::HoldFire => false,
         };
 
+        if st.weapon.needs_reload() {
+            st.weapon.start_reload();
+            intents.engagement.reload = true;
+        }
+
         if let Some(threat) = primary {
-            let aim_vec = (threat.last_known_pos - my_pos).normalize_or_zero();
-            if aim_vec.length_sq() > 1e-6 {
-                intents.aim.aim_dir = aim_vec;
-            }
-            if threat.currently_visible && allowed_to_fire {
+            let (aim_dir, ready_to_fire) = st.aimer.track_target(
+                threat.entity_id,
+                my_pos,
+                threat.last_known_pos,
+                threat.last_known_vel,
+                world.tick,
+                world.dt_seconds,
+                st.weapon.suppression,
+                rng,
+            );
+            intents.aim.aim_dir = aim_dir;
+
+            let suppress_order = matches!(
+                active_order.map(|o| o.mission),
+                Some(MissionType::SuppressArea { .. })
+            );
+            if (threat.currently_visible || suppress_order)
+                && allowed_to_fire
+                && ready_to_fire
+                && st.weapon.try_fire()
+            {
                 intents.engagement.fire_primary = true;
             }
         }
@@ -876,8 +956,42 @@ impl AgentController for TacticalAgentManager {
         };
         let _ = move_task.tick(&mut ctx);
 
+        // Blend local separation force against nearby friendly agents to prevent clumping.
+        let nearby_allies: Vec<Vec3> = world
+            .components
+            .transforms
+            .sorted_entries()
+            .into_iter()
+            .filter_map(|(id, tf)| {
+                if id != agent.entity_id
+                    && world.components.factions.get(id).copied() == Some(my_faction)
+                    && world
+                        .components
+                        .flags
+                        .get(id)
+                        .is_some_and(|f| f.contains(EntityStateFlags::ALIVE))
+                {
+                    Some(tf.position)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let sep = compute_separation(my_pos, &nearby_allies, 2.0);
+        if sep.length_sq() > 1e-6 {
+            if intents.locomotion.move_dir.length_sq() > 1e-6 {
+                intents.locomotion.move_dir =
+                    blend_steering(intents.locomotion.move_dir, sep, 0.35);
+            } else {
+                intents.locomotion.move_dir = sep;
+                intents.locomotion.desired_speed = 2.0;
+            }
+        }
+
         if primary.is_none() && intents.locomotion.move_dir.length_sq() > 1e-6 {
-            intents.aim.aim_dir = intents.locomotion.move_dir;
+            intents.aim.aim_dir = st
+                .aimer
+                .look_toward(intents.locomotion.move_dir, world.dt_seconds);
         }
 
         // Emit optional live debug draw primitives for in-engine playtest overlays.

@@ -11,4 +11,4 @@ pub use backend::{NavBackend, NavPath};
 pub use graph::{WaypointEdge, WaypointFlags, WaypointGraph, WaypointId, WaypointNode};
 pub use grid::NavGrid2D;
 pub use navmesh::{NavMesh, NavPoly, PolyFlags, PolyId, PolyPortal};
-pub use steering::PathFollower;
+pub use steering::{PathFollower, blend_steering, compute_separation};

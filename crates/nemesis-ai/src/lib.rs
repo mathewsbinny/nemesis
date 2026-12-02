@@ -8,6 +8,7 @@ pub mod command;
 pub mod decision;
 pub mod influence;
 pub mod learning;
+pub mod motor;
 pub mod perception;
 pub mod squad;
 pub mod strategic;
@@ -23,6 +24,7 @@ pub use command::{
 pub use decision::{Brain, TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
 pub use influence::InfluenceMap2D;
 pub use learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory, TacticalPlay};
+pub use motor::{Aimer, SkillProfile, SkillTier, WeaponTracker};
 pub use perception::{BeliefState, ContactRecord, ContactSource, SensorConfig};
 pub use squad::{CoverQuery, CoverReservationTable, SquadPolicy, SquadRole};
 pub use strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective};

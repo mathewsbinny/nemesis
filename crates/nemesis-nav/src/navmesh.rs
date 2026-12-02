@@ -32,6 +32,8 @@ impl PolyFlags {
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct PolyPortal {
     pub neighbor: PolyId,
+    pub portal_left: Vec3,
+    pub portal_right: Vec3,
     pub portal_midpoint: Vec3,
     pub cost_multiplier: f32,
 }
@@ -120,6 +122,38 @@ impl NavMesh {
         );
     }
 
+    /// Connects two polygons bidirectionally across an explicit portal edge `(left, right)`
+    /// for optimal funnel/string-pulling smoothing.
+    pub fn connect_portal_edge(
+        &mut self,
+        a: PolyId,
+        b: PolyId,
+        left: Vec3,
+        right: Vec3,
+        cost_multiplier: f32,
+    ) {
+        let mid = (left + right).scale(0.5);
+        let mult = cost_multiplier.max(0.1);
+        if let Some(pa) = self.polys.get_mut(&a) {
+            pa.portals.push(PolyPortal {
+                neighbor: b,
+                portal_left: left,
+                portal_right: right,
+                portal_midpoint: mid,
+                cost_multiplier: mult,
+            });
+        }
+        if let Some(pb) = self.polys.get_mut(&b) {
+            pb.portals.push(PolyPortal {
+                neighbor: a,
+                portal_left: right,
+                portal_right: left,
+                portal_midpoint: mid,
+                cost_multiplier: mult,
+            });
+        }
+    }
+
     /// Connects two polygons bidirectionally across a shared portal midpoint.
     pub fn connect_portals(
         &mut self,
@@ -128,20 +162,7 @@ impl NavMesh {
         portal_midpoint: Vec3,
         cost_multiplier: f32,
     ) {
-        if let Some(pa) = self.polys.get_mut(&a) {
-            pa.portals.push(PolyPortal {
-                neighbor: b,
-                portal_midpoint,
-                cost_multiplier: cost_multiplier.max(0.1),
-            });
-        }
-        if let Some(pb) = self.polys.get_mut(&b) {
-            pb.portals.push(PolyPortal {
-                neighbor: a,
-                portal_midpoint,
-                cost_multiplier: cost_multiplier.max(0.1),
-            });
-        }
+        self.connect_portal_edge(a, b, portal_midpoint, portal_midpoint, cost_multiplier);
     }
 
     /// Dynamically updates polygon flags (e.g., disabling a destroyed bridge polygon).
@@ -243,7 +264,7 @@ impl NavBackend for NavMesh {
 
         let mut open = BinaryHeap::new();
         let mut g_score: BTreeMap<PolyId, f32> = BTreeMap::new();
-        let mut came_from: BTreeMap<PolyId, (PolyId, Vec3)> = BTreeMap::new();
+        let mut came_from: BTreeMap<PolyId, (PolyId, Vec3, Vec3)> = BTreeMap::new();
 
         g_score.insert(start_poly, 0.0);
         open.push(MeshOpen {
@@ -253,17 +274,15 @@ impl NavBackend for NavMesh {
 
         while let Some(cur) = open.pop() {
             if cur.poly == goal_poly {
-                let mut portal_points = Vec::new();
+                let mut portals: Vec<(Vec3, Vec3)> = Vec::new();
                 let mut node = goal_poly;
-                while let Some(&(prev, mid)) = came_from.get(&node) {
-                    portal_points.push(mid);
+                while let Some(&(prev, left, right)) = came_from.get(&node) {
+                    portals.push((left, right));
                     node = prev;
                 }
-                portal_points.reverse();
-                portal_points.push(goal);
-                return Some(NavPath {
-                    waypoints: portal_points,
-                });
+                portals.reverse();
+                let waypoints = funnel_smooth(start, goal, &portals);
+                return Some(NavPath { waypoints });
             }
 
             let Some(cur_poly) = self.polys.get(&cur.poly) else {
@@ -282,7 +301,10 @@ impl NavBackend for NavMesh {
                     cur_poly.centroid.distance(next_poly.centroid) * portal.cost_multiplier;
                 let tentative_g = cur_g + step;
                 if tentative_g < g_score.get(&portal.neighbor).copied().unwrap_or(f32::MAX) {
-                    came_from.insert(portal.neighbor, (cur.poly, portal.portal_midpoint));
+                    came_from.insert(
+                        portal.neighbor,
+                        (cur.poly, portal.portal_left, portal.portal_right),
+                    );
                     g_score.insert(portal.neighbor, tentative_g);
                     let f = tentative_g + next_poly.centroid.distance(goal);
                     open.push(MeshOpen {
@@ -295,6 +317,82 @@ impl NavBackend for NavMesh {
 
         None
     }
+}
+
+/// 2D/3D Simple Stupid Funnel Algorithm (portal string-pulling) eliminating polygon-midpoint
+/// zigzagging across multi-polygon corridors.
+fn funnel_smooth(start: Vec3, goal: Vec3, portals: &[(Vec3, Vec3)]) -> Vec<Vec3> {
+    if portals.is_empty() {
+        return vec![goal];
+    }
+
+    let mut full_portals = Vec::with_capacity(portals.len() + 1);
+    full_portals.extend_from_slice(portals);
+    full_portals.push((goal, goal));
+
+    let mut path = Vec::new();
+    let mut apex = start;
+    let mut left = start;
+    let mut right = start;
+    let mut left_idx = 0usize;
+    let mut right_idx = 0usize;
+
+    let mut i = 0usize;
+    while i < full_portals.len() {
+        let (p_left, p_right) = full_portals[i];
+
+        // Update right vertex.
+        if tri_area_2d(apex, right, p_right) <= 0.0 {
+            if apex.distance_sq(right) < 1e-8 || tri_area_2d(apex, left, p_right) > 0.0 {
+                right = p_right;
+                right_idx = i;
+            } else {
+                // Right crossed over left -> commit left as new apex.
+                if path.last().is_none_or(|p: &Vec3| p.distance_sq(left) > 1e-6) {
+                    path.push(left);
+                }
+                let apex_idx = left_idx;
+                apex = left;
+                right = apex;
+                left_idx = apex_idx;
+                right_idx = apex_idx;
+                i = apex_idx + 1;
+                continue;
+            }
+        }
+
+        // Update left vertex.
+        if tri_area_2d(apex, left, p_left) >= 0.0 {
+            if apex.distance_sq(left) < 1e-8 || tri_area_2d(apex, right, p_left) < 0.0 {
+                left = p_left;
+                left_idx = i;
+            } else {
+                // Left crossed over right -> commit right as new apex.
+                if path.last().is_none_or(|p: &Vec3| p.distance_sq(right) > 1e-6) {
+                    path.push(right);
+                }
+                let apex_idx = right_idx;
+                apex = right;
+                left = apex;
+                left_idx = apex_idx;
+                right_idx = apex_idx;
+                i = apex_idx + 1;
+                continue;
+            }
+        }
+
+        i += 1;
+    }
+
+    if path.last().is_none_or(|p: &Vec3| p.distance_sq(goal) > 1e-6) {
+        path.push(goal);
+    }
+    path
+}
+
+#[inline]
+fn tri_area_2d(a: Vec3, b: Vec3, c: Vec3) -> f32 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
 
 #[cfg(test)]

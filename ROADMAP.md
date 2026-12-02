@@ -128,3 +128,15 @@
 - [x] End-to-end C ABI verification test covering 3D NavMesh, Commander -> Platoon -> Squad hierarchy, zones, and live debug draw output.
 
 **Exit Criteria**: External C/C++ game engines can drive full 3D multi-echelon AI with live debug overlays and persistent tactical learning through `nemesis.h`. *(Met)*
+
+---
+
+## Phase 9: Playtest-Feel Polish *(Complete)*
+**Goal**: Eliminate robotic bot feel in live playtests with human-like motor aiming, anti-clumping steering, reload/suppression behaviors, and smooth 3D navmesh paths.
+
+- [x] Human-like `Aimer` + `SkillTier` / `SkillProfile` (`Recruit`, `Regular`, `Veteran`, `Elite`) with reaction delay, angular slew-rate smoothing, velocity leading, and suppression-scaled deterministic RNG spread (exposed via `nemesis_world_set_skill_tier`).
+- [x] `WeaponTracker` magazine/reload-in-cover (`ActionFlags::RELOAD`) and gunfire suppression tracking.
+- [x] Deterministic local separation steering (`compute_separation`, `blend_steering`) preventing squadmate clumping.
+- [x] 3D `NavMesh` Simple Stupid Funnel string-pulling (`connect_portal_edge`, `funnel_smooth`) eliminating portal-midpoint zigzagging.
+
+**Exit Criteria**: Agents exhibit human-like reaction delays, smooth aiming, reload-in-cover, anti-clumping movement, and straight 3D navmesh corridors deterministically. *(Met)*
