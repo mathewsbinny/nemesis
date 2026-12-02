@@ -1,0 +1,14 @@
+[package]
+name = "nemesis-sim"
+description = "Headless deterministic synthetic simulator, scenario runner, and replay verifier for Nemesis."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nemesis-proto = { path = "../nemesis-proto" }
+nemesis-core = { path = "../nemesis-core" }
+
+[lints]
+workspace = true

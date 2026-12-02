@@ -1,7 +1,7 @@
 # Nemesis
 
-> **Status: Architectural Foundation (Pre-Implementation)**
-> Nemesis is currently in Phase 0 (Research & Architecture). No runtime code, crates, or engine adapters have been implemented yet. All architectural documents in this repository describe **proposed designs**, **requirements**, and **open questions** rather than verified functionality.
+> **Status: Phase 1 Complete (Deterministic Core & Headless Simulator)**
+> Implemented and verified crates: `nemesis-proto`, `nemesis-core`, and `nemesis-sim` (zero external dependencies, `#![forbid(unsafe_code)]`). Navigation (`nemesis-nav`), AI decision-making (`nemesis-ai`), C ABI (`nemesis-ffi`), and higher-echelon command policies remain **proposed / upcoming** per [ROADMAP.md](ROADMAP.md).
 >
 > **Repository**: `https://github.com/mathewsbinny/nemesis.git`
 

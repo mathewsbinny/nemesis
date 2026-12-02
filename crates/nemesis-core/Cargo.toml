@@ -1,0 +1,13 @@
+[package]
+name = "nemesis-core"
+description = "Deterministic core runtime, sparse-set world storage, spatial proxy, and budgeted scheduler for Nemesis."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nemesis-proto = { path = "../nemesis-proto" }
+
+[lints]
+workspace = true

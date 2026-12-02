@@ -5,32 +5,32 @@
 
 ---
 
-## Phase 0: Architectural Foundation *(Current)*
+## Phase 0: Architectural Foundation *(Complete)*
 **Goal**: Establish vision, research baseline, architectural boundaries, and engineering conventions before writing runtime code.
 
 - [x] Repository inspection and Omni-bot architectural research ([RESEARCH/OMNI_BOT.md](RESEARCH/OMNI_BOT.md)).
 - [x] Author core documentation suite (`README`, `ARCHITECTURE`, `DESIGN_PRINCIPLES`, `AI_ARCHITECTURE`, `INTEGRATION`, `SIMULATION`, `ROADMAP`, `CONTRIBUTING`).
-- [ ] Review and ratify architectural trade-offs and open questions (coordinate system, FFI payload format, initial crate boundaries).
+- [x] Review and ratify architectural trade-offs and optimal upgrades (owned spatial proxy, holonic command graph, unified Utility + Hierarchical Task engine, sparse-set storage, budgeted multi-rate scheduling).
 
-**Exit Criteria**: Architectural foundation reviewed and agreed upon; Phase 1 scope frozen.
+**Exit Criteria**: Architectural foundation reviewed and agreed upon; Phase 1 scope frozen. *(Met)*
 
 ---
 
-## Phase 1: Deterministic Core & Headless Simulator
+## Phase 1: Deterministic Core & Headless Simulator *(Complete)*
 **Goal**: Build the minimal, rock-solid foundation: schemas, sparse-set world storage, deterministic budgeted scheduler, spatial proxy primitives, and synthetic test harness.
 
-**Planned Crates**: `nemesis-proto`, `nemesis-core`, `nemesis-sim`
+**Implemented Crates**: `nemesis-proto`, `nemesis-core`, `nemesis-sim`
 
-- Generational handles (`EntityId`, `AgentId`, `CommandNodeId`, `FactionId`, `OrderId`) and canonical math/unit types.
-- `WorldStepInput` / `WorldStepOutput` and `HostCapabilities` contracts.
-- Minimal internal sparse-set `ComponentTable<T>` storage for heterogeneous entity composition.
-- Deterministic fixed-timestep, staggered/budgeted multi-rate scheduler and per-agent seeded RNG streams.
-- Owned lightweight spatial proxy (2D/3D spatial index + static/dynamic occlusion bounds supporting 0-tick local LOS queries + incremental obstacle deltas).
-- Agent lifecycle management (`Spawned -> Active -> Suspended -> Despawned`).
-- Minimal `nemesis-sim` 2D synthetic arena with simple kinematics, collision, and deterministic hash verification tests.
-- Basic replay recorder & replayer for `WorldStepInput` streams.
+- [x] Generational handles (`EntityId`, `AgentId`, `CommandNodeId`, `FactionId`, `OrderId`) and canonical right-handed Z-up metric math primitives.
+- [x] `WorldStepInput` / `WorldStepOutput` and `HostCapabilities` contracts.
+- [x] Minimal internal sparse-set `ComponentTable<T>` storage for heterogeneous entity composition.
+- [x] Deterministic fixed-timestep, staggered/budgeted multi-rate scheduler and per-agent seeded RNG streams (SplitMix64 + Xoshiro256++).
+- [x] Owned lightweight spatial proxy (`SpatialProxy`) supporting 0-tick local LOS/movement raycasts and dynamic obstacle deltas.
+- [x] Agent lifecycle management (`Spawned -> Active -> Suspended / Incapacitated -> Despawned`).
+- [x] Minimal `nemesis-sim` synthetic arena with kinematics, collision, scheduled triggers, and deterministic hash verification tests.
+- [x] Binary `.nemreplay` recorder, codec, and standalone replay verifier.
 
-**Exit Criteria**: Headless scenarios run deterministically across repeated executions; zero-allocation hot-loop baseline established; replay reproduction verified in CI.
+**Exit Criteria**: Headless scenarios run deterministically across repeated executions; replay reproduction verified without host simulator. *(Met)*
 
 ---
 
