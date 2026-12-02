@@ -4,6 +4,7 @@ use nemesis_proto::{CommandNodeId, FactionId, Tick, Vec3, ZoneId};
 
 use crate::command::{CommandGraph, MissionType, Order, OrderRequest, RulesOfEngagement};
 use crate::influence::InfluenceMap2D;
+use crate::learning::OpponentModel;
 
 /// Strategic objective zone tracked by a theatre-level commander.
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -134,13 +135,15 @@ impl Default for StrategicCommanderPolicy {
 
 impl StrategicCommanderPolicy {
     /// Scores all `objectives` for `commander_id`'s faction using ownership, strategic value,
-    /// contested state, and theatre threat influence, then assigns subordinate echelons.
-    pub fn evaluate_theatre(
+    /// contested state, theatre threat influence, and optional `OpponentModel` pressure history,
+    /// then assigns subordinate echelons.
+    pub fn evaluate_theatre_with_model(
         &self,
         commander_id: CommandNodeId,
         current_tick: Tick,
         objectives: &[ZoneObjective],
         influence: &InfluenceMap2D,
+        opponent_model: Option<&OpponentModel>,
         graph: &mut CommandGraph,
     ) -> Vec<Order> {
         if !current_tick.0.is_multiple_of(self.replan_interval_ticks) || objectives.is_empty() {
@@ -159,10 +162,12 @@ impl StrategicCommanderPolicy {
             .copied()
             .map(|z| {
                 let threat = influence.sample_threat(z.position);
+                let learned_pressure =
+                    opponent_model.map_or(0.0, |m| m.expected_pressure(z.zone_id));
                 let ownership_weight = match z.owner {
                     Some(owner) if owner == cmd.faction => {
-                        if z.contested || threat > 0.3 {
-                            1.15 // Defend threatened friendly zone
+                        if z.contested || threat > 0.3 || learned_pressure > 0.5 {
+                            1.15 // Defend threatened or historically targeted friendly zone
                         } else {
                             0.25 // Secure friendly zone
                         }
@@ -170,7 +175,8 @@ impl StrategicCommanderPolicy {
                     None => 1.0,    // Neutral zone
                     Some(_) => 0.9, // Enemy-held zone
                 };
-                let score = z.strategic_value * ownership_weight + threat * 0.2;
+                let score =
+                    z.strategic_value * ownership_weight + threat * 0.2 + learned_pressure * 0.3;
                 (z, score)
             })
             .collect();
@@ -204,5 +210,17 @@ impl StrategicCommanderPolicy {
         }
 
         issued
+    }
+
+    /// Convenience wrapper without an `OpponentModel`.
+    pub fn evaluate_theatre(
+        &self,
+        commander_id: CommandNodeId,
+        current_tick: Tick,
+        objectives: &[ZoneObjective],
+        influence: &InfluenceMap2D,
+        graph: &mut CommandGraph,
+    ) -> Vec<Order> {
+        self.evaluate_theatre_with_model(commander_id, current_tick, objectives, influence, None, graph)
     }
 }

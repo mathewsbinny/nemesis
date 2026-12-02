@@ -79,6 +79,17 @@ typedef struct NemesisObstacleDelta {
     NemesisVec3 bounds_max;
 } NemesisObstacleDelta;
 
+typedef struct NemesisWorldEvent {
+    uint8_t kind; /* 0 = DamageTaken, 1 = SoundEmitted, 2 = ZoneControlChanged */
+    uint8_t has_secondary_id;
+    uint16_t faction_id;
+    uint32_t zone_id;
+    uint64_t primary_entity_raw;
+    uint64_t secondary_entity_raw;
+    NemesisVec3 position;
+    float value;
+} NemesisWorldEvent;
+
 typedef struct NemesisStepInput {
     uint32_t struct_size;
     uint32_t _pad;
@@ -95,6 +106,9 @@ typedef struct NemesisStepInput {
     uint32_t obstacle_deltas_len;
     uint32_t _pad4;
     const NemesisObstacleDelta* obstacle_deltas;
+    uint32_t events_len;
+    uint32_t _pad5;
+    const NemesisWorldEvent* events;
 } NemesisStepInput;
 
 typedef struct NemesisAgentCommand {
@@ -139,6 +153,26 @@ NemesisStatus nemesis_world_assign_squad(
     NemesisWorld* world,
     uint32_t agent_index,
     uint64_t squad_id_raw
+);
+
+NemesisStatus nemesis_world_export_memory(
+    NemesisWorld* world,
+    uint16_t faction_id,
+    const uint8_t** out_ptr,
+    uint32_t* out_len
+);
+
+NemesisStatus nemesis_world_import_memory(
+    NemesisWorld* world,
+    uint16_t faction_id,
+    const uint8_t* data,
+    uint32_t len
+);
+
+NemesisStatus nemesis_world_export_replay(
+    NemesisWorld* world,
+    const uint8_t** out_ptr,
+    uint32_t* out_len
 );
 
 NemesisStatus nemesis_world_step(

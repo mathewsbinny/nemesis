@@ -8,6 +8,7 @@ use nemesis_proto::{AgentId, CommandNodeId, LocomotionDomain, Tick, Vec3};
 
 use crate::command::{CommandGraph, MissionType, Order, OrderRequest, RulesOfEngagement};
 use crate::influence::InfluenceMap2D;
+use crate::learning::TacticalBandit;
 
 /// Parameters for querying and reserving a deconflicted cover slot.
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -134,7 +135,7 @@ impl Default for SquadPolicy {
 
 impl SquadPolicy {
     /// Evaluates `unit_id`'s `SituationPicture` and issues coordinated tactical `Order`s
-    /// to alive subordinate nodes. Returns newly issued orders for optional telemetry.
+    /// to alive subordinate nodes, optionally consulting `bandit` for learned flank preference.
     pub fn evaluate_unit(
         &self,
         unit_id: CommandNodeId,
@@ -142,6 +143,7 @@ impl SquadPolicy {
         graph: &mut CommandGraph,
         influence: &InfluenceMap2D,
         nav: &dyn NavBackend,
+        bandit: Option<&TacticalBandit>,
     ) -> Vec<Order> {
         if !current_tick.0.is_multiple_of(self.replan_interval_ticks) {
             return Vec::new();
@@ -178,6 +180,7 @@ impl SquadPolicy {
 
         if let Some(threat) = unit.picture.primary_threat().copied() {
             // Fix-and-Flank: first half suppresses/pins; second half flanks around low-threat arcs.
+            let preferred_side = bandit.map_or(1.0, TacticalBandit::preferred_flank_sign);
             let split = (alive_subs.len() / 2).max(1);
             for (idx, &(sub_id, sub_pos)) in alive_subs.iter().enumerate() {
                 let mission = if idx < split || alive_subs.len() == 1 {
@@ -186,7 +189,11 @@ impl SquadPolicy {
                         from_pos: sub_pos,
                     }
                 } else {
-                    let side = if idx % 2 == 0 { 1.0 } else { -1.0 };
+                    let side = if (idx - split).is_multiple_of(2) {
+                        preferred_side
+                    } else {
+                        -preferred_side
+                    };
                     let flank_pos = influence
                         .find_flank_position(
                             sub_pos,

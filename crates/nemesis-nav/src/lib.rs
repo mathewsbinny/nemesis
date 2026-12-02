@@ -4,9 +4,11 @@
 pub mod backend;
 pub mod graph;
 pub mod grid;
+pub mod navmesh;
 pub mod steering;
 
 pub use backend::{NavBackend, NavPath};
 pub use graph::{WaypointEdge, WaypointFlags, WaypointGraph, WaypointId, WaypointNode};
 pub use grid::NavGrid2D;
+pub use navmesh::{NavMesh, NavPoly, PolyFlags, PolyId, PolyPortal};
 pub use steering::PathFollower;

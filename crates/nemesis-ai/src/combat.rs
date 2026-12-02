@@ -341,12 +341,14 @@ impl TacticalAgentManager {
             let Some(inf_map) = self.influence_maps.get(&faction) else {
                 continue;
             };
+            let bandit = self.tactical_bandits.get(&faction);
             let issued = self.squad_policy.evaluate_unit(
                 unit_id,
                 world.tick,
                 &mut self.command_graph,
                 inf_map,
                 nav,
+                bandit,
             );
             if self.telemetry.is_enabled(TelemetryMask::COMMAND) {
                 for ord in issued {
