@@ -10,7 +10,8 @@ pub use ids::{AgentId, CommandNodeId, EntityId, FactionId, ObstacleId, OrderId, 
 pub use math::{Aabb, Ray, RayHit, Transform, Vec3};
 pub use protocol::{
     ActionFlags, AgentCommand, CURRENT_PROTOCOL_VERSION, EntitySpawn, EntityStateFlags,
-    EntityUpdate, HostCapabilities, LocomotionDomain, ObstacleDelta, ProtocolVersion,
-    SpatialQueryRequest, SpatialQueryResponse, WorldEvent, WorldStepInput, WorldStepOutput,
+    EntityUpdate, HighLevelIntent, HostCapabilities, LocomotionDomain, ObstacleDelta,
+    ProtocolVersion, SeatCommand, SpatialQueryRequest, SpatialQueryResponse, VehicleControlAxes,
+    WorldEvent, WorldStepInput, WorldStepOutput,
 };
 pub use replay::{ReplayError, ReplayFile, ReplayFrame, ReplayHeader};

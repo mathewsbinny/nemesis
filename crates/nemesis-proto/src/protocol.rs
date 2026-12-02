@@ -62,7 +62,7 @@ impl EntityStateFlags {
     }
 }
 
-/// Bitflags describing discrete agent action outputs.
+/// Bitflags describing discrete agent action, stance, gadget, and support outputs.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Default, Debug)]
 pub struct ActionFlags(pub u32);
 
@@ -74,6 +74,83 @@ impl ActionFlags {
     pub const CROUCH: Self = Self(1 << 3);
     pub const SPRINT: Self = Self(1 << 4);
     pub const INTERACT: Self = Self(1 << 5);
+    pub const JUMP: Self = Self(1 << 6);
+    pub const PRONE: Self = Self(1 << 7);
+    pub const USE_GADGET: Self = Self(1 << 8);
+    pub const THROW_ORDNANCE: Self = Self(1 << 9);
+    pub const HEAL_OR_REVIVE: Self = Self(1 << 10);
+    pub const REPAIR: Self = Self(1 << 11);
+    pub const RESUPPLY: Self = Self(1 << 12);
+    pub const SPOT_TARGET: Self = Self(1 << 13);
+    pub const DEPLOY_CHUTE: Self = Self(1 << 14);
+
+    #[inline]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+}
+
+/// High-level semantic intent emitted alongside low-level motor inputs so host engines can
+/// choose between engine-native order/behavior execution or direct input injection.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Default, Debug)]
+#[repr(u8)]
+pub enum HighLevelIntent {
+    #[default]
+    Idle = 0,
+    MoveTo = 1,
+    TakeCover = 2,
+    Engage = 3,
+    Suppress = 4,
+    Flank = 5,
+    AssaultObjective = 6,
+    BoardVehicle = 7,
+    DismountVehicle = 8,
+    SupportAlly = 9,
+}
+
+/// Normalized engine-agnostic control axes for ground vehicles, watercraft, and aircraft.
+#[derive(Copy, Clone, PartialEq, Default, Debug)]
+pub struct VehicleControlAxes {
+    /// Forward/reverse throttle in `[-1.0, 1.0]`.
+    pub throttle: f32,
+    /// Horizontal steering in `[-1.0, 1.0]` (`-1.0` = left, `+1.0` = right).
+    pub steer: f32,
+    /// Braking/handbrake intensity in `[0.0, 1.0]`.
+    pub brake: f32,
+    /// Aircraft/turret pitch axis in `[-1.0, 1.0]`.
+    pub pitch: f32,
+    /// Aircraft roll axis in `[-1.0, 1.0]`.
+    pub roll: f32,
+    /// Yaw/rudder rate axis in `[-1.0, 1.0]`.
+    pub yaw_rate: f32,
+    /// Rotary-wing collective / vertical thrust in `[-1.0, 1.0]`.
+    pub collective: f32,
+}
+
+impl VehicleControlAxes {
+    #[inline]
+    pub fn is_finite(self) -> bool {
+        self.throttle.is_finite()
+            && self.steer.is_finite()
+            && self.brake.is_finite()
+            && self.pitch.is_finite()
+            && self.roll.is_finite()
+            && self.yaw_rate.is_finite()
+            && self.collective.is_finite()
+    }
+}
+
+/// Vehicle/emplacement seat mount or dismount intent.
+#[derive(Copy, Clone, Eq, PartialEq, Default, Debug)]
+pub enum SeatCommand {
+    #[default]
+    None,
+    Mount {
+        vehicle_entity: EntityId,
+        /// Preferred seat index (`0` = driver/pilot, `1` = gunner, `2+` = passenger).
+        preferred_seat: u8,
+    },
+    Dismount,
 }
 
 /// Capabilities declared by a host adapter during initialization.
@@ -203,7 +280,7 @@ impl WorldStepInput {
     }
 }
 
-/// Orthogonal motor/action command emitted for a single autonomous agent.
+/// Orthogonal motor, high-level intent, vehicle, seat, and slot command emitted for an agent.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct AgentCommand {
     pub agent_id: AgentId,
@@ -215,6 +292,46 @@ pub struct AgentCommand {
     /// Normalized desired aim/look direction.
     pub aim_dir: Vec3,
     pub actions: ActionFlags,
+    /// High-level tactical intent (useful for hosts driving native order/behavior systems).
+    pub intent: HighLevelIntent,
+    /// Primary spatial target associated with `intent` (e.g., cover point, flank pos, objective).
+    pub intent_target_pos: Vec3,
+    /// Optional target entity associated with `intent` (e.g., enemy to engage, ally to heal).
+    pub intent_target_entity: Option<EntityId>,
+    /// Vehicle/aircraft control axes (zeroed for foot locomotion).
+    pub vehicle_controls: VehicleControlAxes,
+    /// Vehicle/emplacement seat mount or dismount command.
+    pub seat_command: SeatCommand,
+    /// Optional generic equipment/weapon slot index (`None` = keep current slot).
+    pub desired_slot: Option<u8>,
+}
+
+impl AgentCommand {
+    /// Creates an idle command with zeroed motor/vehicle axes and no active intent.
+    pub const fn idle(agent_id: AgentId, entity_id: EntityId) -> Self {
+        Self {
+            agent_id,
+            entity_id,
+            move_dir: Vec3::ZERO,
+            desired_speed: 0.0,
+            aim_dir: Vec3::new(1.0, 0.0, 0.0),
+            actions: ActionFlags::NONE,
+            intent: HighLevelIntent::Idle,
+            intent_target_pos: Vec3::ZERO,
+            intent_target_entity: None,
+            vehicle_controls: VehicleControlAxes {
+                throttle: 0.0,
+                steer: 0.0,
+                brake: 0.0,
+                pitch: 0.0,
+                roll: 0.0,
+                yaw_rate: 0.0,
+                collective: 0.0,
+            },
+            seat_command: SeatCommand::None,
+            desired_slot: None,
+        }
+    }
 }
 
 /// Batched Nemesis -> host output for a single deterministic simulation tick.

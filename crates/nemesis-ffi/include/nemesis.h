@@ -118,6 +118,21 @@ typedef struct NemesisAgentCommand {
     float desired_speed;
     NemesisVec3 aim_dir;
     uint32_t action_flags;
+    uint8_t intent;         /* 0=Idle,1=MoveTo,2=TakeCover,3=Engage,4=Suppress,5=Flank,6=Assault,7=Board,8=Dismount,9=Support */
+    uint8_t seat_op;        /* 0=None, 1=Mount, 2=Dismount */
+    uint8_t preferred_seat;
+    uint8_t desired_slot;   /* 0xFF = keep current slot */
+    NemesisVec3 intent_target_pos;
+    uint64_t intent_target_entity_raw;
+    uint64_t seat_vehicle_entity_raw;
+    float vehicle_throttle;
+    float vehicle_steer;
+    float vehicle_brake;
+    float vehicle_pitch;
+    float vehicle_roll;
+    float vehicle_yaw_rate;
+    float vehicle_collective;
+    uint32_t _pad;
 } NemesisAgentCommand;
 
 typedef struct NemesisStepOutput {

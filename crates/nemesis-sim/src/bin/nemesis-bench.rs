@@ -34,8 +34,6 @@ impl SyncAgentController for BenchController {
             .has_line_of_sight(my_pos, my_pos + dir.scale(20.0));
 
         AgentCommand {
-            agent_id: agent.agent_id,
-            entity_id: agent.entity_id,
             move_dir: dir,
             desired_speed: if is_budgeted_replan { 5.0 } else { 3.0 },
             aim_dir: dir,
@@ -44,6 +42,7 @@ impl SyncAgentController for BenchController {
             } else {
                 ActionFlags::CROUCH
             },
+            ..AgentCommand::idle(agent.agent_id, agent.entity_id)
         }
     }
 }

@@ -1,6 +1,10 @@
-//! Orthogonal agent control channels (Locomotion, Aim, Engagement) composed cleanly into `AgentCommand`.
+//! Orthogonal agent control channels (Locomotion, Aim, Engagement, Intent, Vehicle, Seat)
+//! composed cleanly into `AgentCommand`.
 
-use nemesis_proto::{ActionFlags, AgentCommand, AgentId, EntityId, Vec3};
+use nemesis_proto::{
+    ActionFlags, AgentCommand, AgentId, EntityId, HighLevelIntent, SeatCommand, Vec3,
+    VehicleControlAxes,
+};
 
 /// Movement intent produced independently of aiming or firing.
 #[derive(Copy, Clone, PartialEq, Default, Debug)]
@@ -8,7 +12,10 @@ pub struct LocomotionChannel {
     pub move_dir: Vec3,
     pub desired_speed: f32,
     pub crouch: bool,
+    pub prone: bool,
     pub sprint: bool,
+    pub jump: bool,
+    pub deploy_chute: bool,
 }
 
 /// Orientation / aiming intent produced independently of locomotion.
@@ -25,13 +32,28 @@ impl Default for AimChannel {
     }
 }
 
-/// Engagement / actuator intent produced independently of locomotion.
+/// Engagement, gadget, slot, and support intent produced independently of locomotion.
 #[derive(Copy, Clone, Eq, PartialEq, Default, Debug)]
 pub struct EngagementChannel {
     pub fire_primary: bool,
     pub fire_secondary: bool,
     pub reload: bool,
     pub interact: bool,
+    pub use_gadget: bool,
+    pub throw_ordnance: bool,
+    pub heal_or_revive: bool,
+    pub repair: bool,
+    pub resupply: bool,
+    pub spot_target: bool,
+    pub desired_slot: Option<u8>,
+}
+
+/// High-level semantic intent channel for hosts that consume tactical orders directly.
+#[derive(Copy, Clone, PartialEq, Default, Debug)]
+pub struct IntentChannel {
+    pub intent: HighLevelIntent,
+    pub target_pos: Vec3,
+    pub target_entity: Option<EntityId>,
 }
 
 /// Combined orthogonal intents for a single tick.
@@ -40,6 +62,9 @@ pub struct AgentIntents {
     pub locomotion: LocomotionChannel,
     pub aim: AimChannel,
     pub engagement: EngagementChannel,
+    pub intent: IntentChannel,
+    pub vehicle_controls: VehicleControlAxes,
+    pub seat_command: SeatCommand,
 }
 
 impl AgentIntents {
@@ -58,11 +83,38 @@ impl AgentIntents {
         if self.engagement.interact {
             actions |= ActionFlags::INTERACT.0;
         }
+        if self.engagement.use_gadget {
+            actions |= ActionFlags::USE_GADGET.0;
+        }
+        if self.engagement.throw_ordnance {
+            actions |= ActionFlags::THROW_ORDNANCE.0;
+        }
+        if self.engagement.heal_or_revive {
+            actions |= ActionFlags::HEAL_OR_REVIVE.0;
+        }
+        if self.engagement.repair {
+            actions |= ActionFlags::REPAIR.0;
+        }
+        if self.engagement.resupply {
+            actions |= ActionFlags::RESUPPLY.0;
+        }
+        if self.engagement.spot_target {
+            actions |= ActionFlags::SPOT_TARGET.0;
+        }
         if self.locomotion.crouch {
             actions |= ActionFlags::CROUCH.0;
         }
+        if self.locomotion.prone {
+            actions |= ActionFlags::PRONE.0;
+        }
         if self.locomotion.sprint {
             actions |= ActionFlags::SPRINT.0;
+        }
+        if self.locomotion.jump {
+            actions |= ActionFlags::JUMP.0;
+        }
+        if self.locomotion.deploy_chute {
+            actions |= ActionFlags::DEPLOY_CHUTE.0;
         }
 
         AgentCommand {
@@ -72,6 +124,12 @@ impl AgentIntents {
             desired_speed: self.locomotion.desired_speed.max(0.0),
             aim_dir: self.aim.aim_dir.normalize_or_zero(),
             actions: ActionFlags(actions),
+            intent: self.intent.intent,
+            intent_target_pos: self.intent.target_pos,
+            intent_target_entity: self.intent.target_entity,
+            vehicle_controls: self.vehicle_controls,
+            seat_command: self.seat_command,
+            desired_slot: self.engagement.desired_slot,
         }
     }
 }

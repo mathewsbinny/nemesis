@@ -12,8 +12,8 @@ use nemesis_nav::{PolyFlags, PolyId};
 use nemesis_proto::{
     Aabb, AgentCommand, CURRENT_PROTOCOL_VERSION, CommandNodeId, EntityId, EntitySpawn,
     EntityStateFlags, EntityUpdate, FactionId, HostCapabilities, LocomotionDomain, ObstacleDelta,
-    ObstacleId, ProtocolVersion, Tick, Transform, Vec3, WorldEvent, WorldSeed, WorldStepInput,
-    ZoneId,
+    ObstacleId, ProtocolVersion, SeatCommand, Tick, Transform, Vec3, WorldEvent, WorldSeed,
+    WorldStepInput, ZoneId,
 };
 
 /// Current C ABI major/minor version (packed as `(major << 16) | minor`).
@@ -160,7 +160,7 @@ pub struct NemesisStepInput {
     pub events: *const NemesisWorldEvent,
 }
 
-/// Orthogonal agent command emitted in `NemesisStepOutput`.
+/// Orthogonal motor, intent, vehicle, seat, and slot command emitted in `NemesisStepOutput`.
 #[repr(C)]
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct NemesisAgentCommand {
@@ -170,10 +170,36 @@ pub struct NemesisAgentCommand {
     pub desired_speed: f32,
     pub aim_dir: NemesisVec3,
     pub action_flags: u32,
+    /// `HighLevelIntent` discriminant (`0=Idle .. 9=SupportAlly`).
+    pub intent: u8,
+    /// `0=None, 1=Mount, 2=Dismount`.
+    pub seat_op: u8,
+    pub preferred_seat: u8,
+    /// Equipment slot index (`0xFF` = keep current slot).
+    pub desired_slot: u8,
+    pub intent_target_pos: NemesisVec3,
+    pub intent_target_entity_raw: u64,
+    pub seat_vehicle_entity_raw: u64,
+    pub vehicle_throttle: f32,
+    pub vehicle_steer: f32,
+    pub vehicle_brake: f32,
+    pub vehicle_pitch: f32,
+    pub vehicle_roll: f32,
+    pub vehicle_yaw_rate: f32,
+    pub vehicle_collective: f32,
+    pub _pad: u32,
 }
 
 impl From<&AgentCommand> for NemesisAgentCommand {
     fn from(c: &AgentCommand) -> Self {
+        let (seat_op, preferred_seat, seat_vehicle_entity_raw) = match c.seat_command {
+            SeatCommand::None => (0, 0, 0),
+            SeatCommand::Mount {
+                vehicle_entity,
+                preferred_seat,
+            } => (1, preferred_seat, vehicle_entity.to_raw()),
+            SeatCommand::Dismount => (2, 0, 0),
+        };
         Self {
             agent_id_raw: c.agent_id.to_raw(),
             entity_id_raw: c.entity_id.to_raw(),
@@ -181,6 +207,21 @@ impl From<&AgentCommand> for NemesisAgentCommand {
             desired_speed: c.desired_speed,
             aim_dir: c.aim_dir.into(),
             action_flags: c.actions.0,
+            intent: c.intent as u8,
+            seat_op,
+            preferred_seat,
+            desired_slot: c.desired_slot.unwrap_or(0xFF),
+            intent_target_pos: c.intent_target_pos.into(),
+            intent_target_entity_raw: c.intent_target_entity.map_or(0, EntityId::to_raw),
+            seat_vehicle_entity_raw,
+            vehicle_throttle: c.vehicle_controls.throttle,
+            vehicle_steer: c.vehicle_controls.steer,
+            vehicle_brake: c.vehicle_controls.brake,
+            vehicle_pitch: c.vehicle_controls.pitch,
+            vehicle_roll: c.vehicle_controls.roll,
+            vehicle_yaw_rate: c.vehicle_controls.yaw_rate,
+            vehicle_collective: c.vehicle_controls.collective,
+            _pad: 0,
         }
     }
 }

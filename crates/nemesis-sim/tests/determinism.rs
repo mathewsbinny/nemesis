@@ -83,8 +83,6 @@ impl AgentController for WanderAndSightController {
         let move_dir = Vec3::new(angle.cos(), angle.sin(), 0.0);
 
         AgentCommand {
-            agent_id: agent.agent_id,
-            entity_id: agent.entity_id,
             move_dir,
             desired_speed: if is_budgeted_replan { 4.0 } else { 2.0 },
             aim_dir,
@@ -93,6 +91,7 @@ impl AgentController for WanderAndSightController {
             } else {
                 ActionFlags::NONE
             },
+            ..AgentCommand::idle(agent.agent_id, agent.entity_id)
         }
     }
 }

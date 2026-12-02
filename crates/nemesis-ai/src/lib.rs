@@ -15,7 +15,9 @@ pub mod strategic;
 pub mod telemetry;
 pub mod vehicles;
 
-pub use channels::{AgentIntents, AimChannel, EngagementChannel, LocomotionChannel};
+pub use channels::{
+    AgentIntents, AimChannel, EngagementChannel, IntentChannel, LocomotionChannel,
+};
 pub use combat::{TacticalAgentManager, TacticalIntent, find_cover_position};
 pub use command::{
     CommandGraph, CommandNode, MissionType, Order, OrderProgress, OrderRequest, Report, ReportKind,

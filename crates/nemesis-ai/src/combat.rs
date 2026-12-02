@@ -7,8 +7,8 @@ use nemesis_nav::{
     NavBackend, NavGrid2D, NavMesh, PathFollower, blend_steering, compute_separation,
 };
 use nemesis_proto::{
-    Aabb, AgentCommand, AgentId, CommandNodeId, EntityStateFlags, FactionId, LocomotionDomain,
-    Tick, Vec3, ZoneId,
+    Aabb, AgentCommand, AgentId, CommandNodeId, EntityStateFlags, FactionId, HighLevelIntent,
+    LocomotionDomain, Tick, Vec3, ZoneId,
 };
 
 use crate::channels::AgentIntents;
@@ -992,6 +992,72 @@ impl AgentController for TacticalAgentManager {
             intents.aim.aim_dir = st
                 .aimer
                 .look_toward(intents.locomotion.move_dir, world.dt_seconds);
+        }
+
+        // Populate high-level semantic intent & target for hosts driving native order systems.
+        intents.intent.intent = match chosen_intent {
+            TacticalIntent::TakeCover => HighLevelIntent::TakeCover,
+            TacticalIntent::EngageThreat => HighLevelIntent::Engage,
+            TacticalIntent::ExecuteOrder => match active_order.map(|o| o.mission) {
+                Some(MissionType::SuppressArea { .. }) => HighLevelIntent::Suppress,
+                Some(MissionType::FlankTarget { .. }) => HighLevelIntent::Flank,
+                Some(MissionType::AssaultObjective(_)) => HighLevelIntent::AssaultObjective,
+                Some(MissionType::MoveTo(_) | MissionType::HoldPosition(_)) => {
+                    HighLevelIntent::MoveTo
+                }
+                None => HighLevelIntent::Idle,
+            },
+            TacticalIntent::InvestigateContact | TacticalIntent::MoveToObjective => {
+                if target_goal.is_some() {
+                    HighLevelIntent::MoveTo
+                } else {
+                    HighLevelIntent::Idle
+                }
+            }
+        };
+        if let Some(goal) = target_goal {
+            intents.intent.target_pos = goal;
+        } else if let Some(threat) = primary {
+            intents.intent.target_pos = threat.last_known_pos;
+        }
+        intents.intent.target_entity = primary.map(|p| p.entity_id);
+        if primary.is_some_and(|p| p.currently_visible) {
+            intents.engagement.spot_target = true;
+        }
+
+        // Synthesize vehicle/aircraft control axes when operating in non-foot locomotion domains.
+        if matches!(
+            domain,
+            LocomotionDomain::Wheeled
+                | LocomotionDomain::Tracked
+                | LocomotionDomain::Amphibious
+                | LocomotionDomain::Naval
+                | LocomotionDomain::RotaryAir
+                | LocomotionDomain::FixedWingAir
+        ) {
+            let yaw = world
+                .components
+                .transforms
+                .get(agent.entity_id)
+                .map_or(0.0, |t| t.yaw_rad);
+            let fwd = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+            let right = Vec3::new(yaw.sin(), -yaw.cos(), 0.0);
+            let move_d = intents.locomotion.move_dir;
+            if move_d.length_sq() > 1e-6 && intents.locomotion.desired_speed > 0.1 {
+                intents.vehicle_controls.throttle = move_d.dot(fwd).clamp(-1.0, 1.0);
+                intents.vehicle_controls.steer = move_d.dot(right).clamp(-1.0, 1.0);
+                intents.vehicle_controls.yaw_rate = intents.vehicle_controls.steer;
+                if matches!(
+                    domain,
+                    LocomotionDomain::RotaryAir | LocomotionDomain::FixedWingAir
+                ) {
+                    intents.vehicle_controls.collective = move_d.z.clamp(-1.0, 1.0);
+                    intents.vehicle_controls.pitch = (move_d.dot(fwd) * 0.5).clamp(-1.0, 1.0);
+                    intents.vehicle_controls.roll = (move_d.dot(right) * 0.5).clamp(-1.0, 1.0);
+                }
+            } else {
+                intents.vehicle_controls.brake = 1.0;
+            }
         }
 
         // Emit optional live debug draw primitives for in-engine playtest overlays.

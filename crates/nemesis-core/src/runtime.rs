@@ -1,9 +1,9 @@
 //! Deterministic core runtime, sparse-set world tables, and 6-phase tick pipeline.
 
 use nemesis_proto::{
-    ActionFlags, AgentCommand, AgentId, EntityId, EntityStateFlags, FactionId, HostCapabilities,
-    LocomotionDomain, ReplayFile, ReplayFrame, ReplayHeader, Tick, Transform, Vec3, WorldEvent,
-    WorldSeed, WorldStepInput, WorldStepOutput,
+    AgentCommand, AgentId, EntityId, EntityStateFlags, FactionId, HostCapabilities,
+    LocomotionDomain, ReplayFile, ReplayFrame, ReplayHeader, SeatCommand, Tick, Transform, Vec3,
+    WorldEvent, WorldSeed, WorldStepInput, WorldStepOutput,
 };
 
 use crate::lifecycle::{AgentLifecycleState, AgentRecord, AgentRegistry};
@@ -88,14 +88,7 @@ impl AgentController for IdleController {
         _world: &WorldView<'_>,
         _is_budgeted_replan: bool,
     ) -> AgentCommand {
-        AgentCommand {
-            agent_id: agent.agent_id,
-            entity_id: agent.entity_id,
-            move_dir: Vec3::ZERO,
-            desired_speed: 0.0,
-            aim_dir: Vec3::new(1.0, 0.0, 0.0),
-            actions: ActionFlags::NONE,
-        }
+        AgentCommand::idle(agent.agent_id, agent.entity_id)
     }
 }
 
@@ -472,6 +465,31 @@ impl NemesisRuntime {
             h.f32(cmd.aim_dir.y);
             h.f32(cmd.aim_dir.z);
             h.u32(cmd.actions.0);
+            h.u8(cmd.intent as u8);
+            h.f32(cmd.intent_target_pos.x);
+            h.f32(cmd.intent_target_pos.y);
+            h.f32(cmd.intent_target_pos.z);
+            h.u64(cmd.intent_target_entity.map_or(0, EntityId::to_raw));
+            h.f32(cmd.vehicle_controls.throttle);
+            h.f32(cmd.vehicle_controls.steer);
+            h.f32(cmd.vehicle_controls.brake);
+            h.f32(cmd.vehicle_controls.pitch);
+            h.f32(cmd.vehicle_controls.roll);
+            h.f32(cmd.vehicle_controls.yaw_rate);
+            h.f32(cmd.vehicle_controls.collective);
+            match cmd.seat_command {
+                SeatCommand::None => h.u8(0),
+                SeatCommand::Mount {
+                    vehicle_entity,
+                    preferred_seat,
+                } => {
+                    h.u8(1);
+                    h.u64(vehicle_entity.to_raw());
+                    h.u8(preferred_seat);
+                }
+                SeatCommand::Dismount => h.u8(2),
+            }
+            h.u8(cmd.desired_slot.unwrap_or(0xFF));
         }
 
         h.finish()

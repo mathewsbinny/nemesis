@@ -117,6 +117,8 @@ fn check_output_invariants(output: &WorldStepOutput) -> Result<(), ScenarioError
         if !cmd.move_dir.is_finite()
             || !cmd.aim_dir.is_finite()
             || !cmd.desired_speed.is_finite()
+            || !cmd.intent_target_pos.is_finite()
+            || !cmd.vehicle_controls.is_finite()
         {
             return Err(ScenarioError::NonFiniteCommand { tick: output.tick });
         }
