@@ -41,7 +41,6 @@ Over time, Nemesis aims to support:
 ## Non-Goals
 
 - **Not a Game Engine**: Nemesis does not render graphics, simulate rigid-body physics, play audio, or manage game networking.
-- **Not an Omni-bot Clone**: Nemesis learns from Omni-bot's successes and limitations (see [RESEARCH/OMNI_BOT.md](RESEARCH/OMNI_BOT.md)), but does not replicate its C++ ABI, waypoint-first assumptions, FPS-specific core types, or GameMonkey scripting layer.
 - **Not Coupled to Any Single Game or Genre**: First-person shooters and military simulations are primary motivating use cases, but core abstractions must not hardcode a single game's weapons, classes, or rules.
 - **Not a Distributed Cloud AI Service**: Nemesis does not require microservices, network clusters, or async runtimes in its core loop.
 - **Not Speculative Vaporware**: Abstractions are introduced only when concrete requirements and tests justify them.
