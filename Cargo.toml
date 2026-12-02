@@ -6,6 +6,7 @@ members = [
     "crates/nemesis-nav",
     "crates/nemesis-ai",
     "crates/nemesis-sim",
+    "crates/nemesis-ffi",
 ]
 
 [workspace.package]

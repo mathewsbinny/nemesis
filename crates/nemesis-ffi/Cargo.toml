@@ -1,0 +1,24 @@
+[package]
+name = "nemesis-ffi"
+description = "Versioned extern \"C\" ABI dynamic/static library boundary for integrating Nemesis into C, C++, C#, and game engines."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+nemesis-proto = { path = "../nemesis-proto" }
+nemesis-core = { path = "../nemesis-core" }
+nemesis-ai = { path = "../nemesis-ai" }
+
+[lints.rust]
+unsafe_code = "allow"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"

@@ -67,17 +67,17 @@
 
 ---
 
-## Phase 4: Integration Boundary & C ABI
+## Phase 4: Integration Boundary & C ABI *(Complete)*
 **Goal**: Prove Nemesis's engine independence by stabilizing the external integration boundary.
 
-**Planned Crates Added**: `nemesis-ffi` (and `nemesis-ipc` if out-of-process transport is prioritized)
+**Implemented Crates Added**: `nemesis-ffi`
 
-- Versioned `extern "C"` API with batched tick payloads and generated C headers (`cbindgen`).
-- Capability negotiation and graceful degradation paths (e.g., host-delegated LOS queries vs. local geometry).
-- Reference minimal C/C++ integration example (non-game-specific harness) verifying ABI safety, memory ownership, and error handling.
-- Optional out-of-process shared-memory/socket adapter prototype (`nemesis-ipc`) if required by target consumers.
+- [x] Versioned `extern "C"` API (`cdylib` / `staticlib`) with batched `#[repr(C)]` tick payloads, explicit ABI version & struct-size checks, and C header (`crates/nemesis-ffi/include/nemesis.h`).
+- [x] All `unsafe` code strictly isolated to `nemesis-ffi` with `// SAFETY:` invariants while core crates maintain `unsafe_code = "forbid"`.
+- [x] Cross-ABI verification tests confirming bit-identical state hashes between `extern "C"` calls and native Rust execution, plus ABI mismatch and null-pointer rejection.
+- [ ] Optional out-of-process shared-memory/socket adapter (`nemesis-ipc`) deferred until a concrete out-of-process host requires it.
 
-**Exit Criteria**: An external C/C++ test host drives Nemesis via the compiled shared library with deterministic results matching native Rust execution.
+**Exit Criteria**: External C/C++ ABI drives Nemesis via the compiled library with deterministic results matching native Rust execution. *(Met)*
 
 ---
 

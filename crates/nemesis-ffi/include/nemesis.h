@@ -1,0 +1,142 @@
+/*
+ * Nemesis C ABI Header (Protocol 0.1)
+ * Engine-agnostic autonomous intelligence and orchestration framework.
+ * Coordinate convention: Right-handed, Z-up, meters.
+ */
+
+#ifndef NEMESIS_H
+#define NEMESIS_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct NemesisWorld NemesisWorld;
+
+typedef enum NemesisStatus {
+    NEMESIS_OK = 0,
+    NEMESIS_ERR_NULL_POINTER = -1,
+    NEMESIS_ERR_INCOMPATIBLE_ABI_VERSION = -2,
+    NEMESIS_ERR_INVALID_STRUCT_SIZE = -3,
+    NEMESIS_ERR_INVALID_ARGUMENT = -4
+} NemesisStatus;
+
+typedef struct NemesisVec3 {
+    float x;
+    float y;
+    float z;
+} NemesisVec3;
+
+typedef struct NemesisWorldConfig {
+    uint32_t abi_version;
+    uint32_t struct_size;
+    uint64_t seed;
+    NemesisVec3 bounds_min;
+    NemesisVec3 bounds_max;
+    float nav_cell_size;
+    float agent_radius;
+    float plane_z;
+    uint32_t replan_budget_per_tick;
+    uint8_t provides_spatial_proxy;
+    uint8_t supports_dynamic_obstacles;
+    uint8_t record_replay;
+    uint8_t _reserved;
+} NemesisWorldConfig;
+
+typedef struct NemesisEntitySpawn {
+    uint64_t entity_id_raw;
+    uint16_t faction_id;
+    uint8_t locomotion_domain;
+    uint8_t autonomous;
+    NemesisVec3 position;
+    float yaw_rad;
+    float pitch_rad;
+    NemesisVec3 velocity;
+    float health;
+    float max_health;
+    uint32_t flags;
+} NemesisEntitySpawn;
+
+typedef struct NemesisEntityUpdate {
+    uint64_t entity_id_raw;
+    NemesisVec3 position;
+    float yaw_rad;
+    float pitch_rad;
+    NemesisVec3 velocity;
+    float health;
+    uint32_t flags;
+} NemesisEntityUpdate;
+
+typedef struct NemesisObstacleDelta {
+    uint32_t obstacle_id;
+    uint8_t op; /* 0 = Upsert, 1 = Remove */
+    uint8_t blocks_sight;
+    uint8_t blocks_movement;
+    uint8_t _reserved;
+    NemesisVec3 bounds_min;
+    NemesisVec3 bounds_max;
+} NemesisObstacleDelta;
+
+typedef struct NemesisStepInput {
+    uint32_t struct_size;
+    uint32_t _pad;
+    uint64_t tick;
+    float dt_seconds;
+    uint32_t spawns_len;
+    const NemesisEntitySpawn* spawns;
+    uint32_t updates_len;
+    uint32_t _pad2;
+    const NemesisEntityUpdate* updates;
+    uint32_t despawns_len;
+    uint32_t _pad3;
+    const uint64_t* despawns;
+    uint32_t obstacle_deltas_len;
+    uint32_t _pad4;
+    const NemesisObstacleDelta* obstacle_deltas;
+} NemesisStepInput;
+
+typedef struct NemesisAgentCommand {
+    uint64_t agent_id_raw;
+    uint64_t entity_id_raw;
+    NemesisVec3 move_dir;
+    float desired_speed;
+    NemesisVec3 aim_dir;
+    uint32_t action_flags;
+} NemesisAgentCommand;
+
+typedef struct NemesisStepOutput {
+    uint64_t tick;
+    uint64_t state_hash;
+    const NemesisAgentCommand* commands;
+    uint32_t commands_len;
+    uint32_t _pad;
+} NemesisStepOutput;
+
+uint32_t nemesis_abi_version(void);
+
+NemesisStatus nemesis_world_create(
+    const NemesisWorldConfig* config,
+    NemesisWorld** out_world
+);
+
+void nemesis_world_destroy(NemesisWorld* world);
+
+NemesisStatus nemesis_world_set_objective(
+    NemesisWorld* world,
+    uint32_t agent_index,
+    NemesisVec3 objective
+);
+
+NemesisStatus nemesis_world_step(
+    NemesisWorld* world,
+    const NemesisStepInput* input,
+    NemesisStepOutput* out_output
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NEMESIS_H */
