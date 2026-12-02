@@ -8,7 +8,7 @@ pub mod scheduler;
 pub mod spatial;
 pub mod storage;
 
-pub use lifecycle::{AgentLifecycleState, AgentRecord, AgentRegistry};
+pub use lifecycle::{AgentLifecycleState, AgentRecord, AgentRegistry, AiLodTier};
 pub use rng::{DeterministicRng, RngDomain};
 pub use runtime::{
     AgentController, Health, IdleController, NemesisRuntime, RuntimeConfig, WorldComponents,

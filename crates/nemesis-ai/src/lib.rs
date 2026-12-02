@@ -9,7 +9,9 @@ pub mod decision;
 pub mod influence;
 pub mod perception;
 pub mod squad;
+pub mod strategic;
 pub mod telemetry;
+pub mod vehicles;
 
 pub use channels::{AgentIntents, AimChannel, EngagementChannel, LocomotionChannel};
 pub use combat::{TacticalAgentManager, TacticalIntent, find_cover_position};
@@ -21,4 +23,9 @@ pub use decision::{Brain, TaskNode, TaskStatus, UtilityArbitrator, UtilityScore}
 pub use influence::InfluenceMap2D;
 pub use perception::{BeliefState, ContactRecord, ContactSource, SensorConfig};
 pub use squad::{CoverQuery, CoverReservationTable, SquadPolicy, SquadRole};
+pub use strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective};
 pub use telemetry::{AgentTraceEvent, TelemetryLog, TelemetryMask};
+pub use vehicles::{
+    ArmorClass, CapabilityProfile, CrewSeatRole, EffectorCaps, VehicleCrewHolon,
+    select_best_combined_arms_target,
+};

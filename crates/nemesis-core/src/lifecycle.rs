@@ -16,12 +16,23 @@ pub enum AgentLifecycleState {
     Despawned,
 }
 
+/// AI Level-of-Detail tier allowing distant forces to remain simulated at lower CPU cost.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Default, Debug)]
+#[repr(u8)]
+pub enum AiLodTier {
+    #[default]
+    FullTactical = 0,
+    Simplified = 1,
+    StrategicOnly = 2,
+}
+
 /// Runtime state record for a single autonomous agent.
 #[derive(Clone, Debug)]
 pub struct AgentRecord {
     pub agent_id: AgentId,
     pub entity_id: EntityId,
     pub state: AgentLifecycleState,
+    pub lod: AiLodTier,
     pub command_node: Option<CommandNodeId>,
     pub rng: DeterministicRng,
 }
@@ -58,6 +69,7 @@ impl AgentRegistry {
             agent_id,
             entity_id,
             state: AgentLifecycleState::Spawned,
+            lod: AiLodTier::FullTactical,
             command_node: None,
             rng,
         };

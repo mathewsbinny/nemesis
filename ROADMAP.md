@@ -81,16 +81,16 @@
 
 ---
 
-## Phase 5: Hierarchical Command & Combined Arms
+## Phase 5: Hierarchical Command & Combined Arms *(Complete)*
 **Goal**: Support large-scale multi-echelon orchestration and heterogeneous entity domains.
 
-- Operational (Platoon/Company) coordinator managing multiple squads and tactical reserves.
-- Strategic Commander assessing theatre-level objectives, force ratios, and dynamic battlefield shifts.
-- Multi-domain locomotion & capability profiles (wheeled/tracked ground vehicles, aircraft, stationary emplacements).
-- Multi-crew vehicle coordination (driver/gunner/commander/passenger workflows).
-- AI LOD (Level of Detail) tiers for scaling distant forces.
+- [x] Operational (`PlatoonPolicy`) coordinator managing multiple squads and automatically committing tactical reserves to active hotspots.
+- [x] Strategic (`StrategicCommanderPolicy`) theatre commander assessing `ZoneObjective`s, ownership, contested status, and theatre influence maps.
+- [x] Combined-arms `CapabilityProfile` (`ArmorClass`, `EffectorCaps`, `select_best_combined_arms_target`) matching effectors to appropriate targets (anti-armor vs. armor, anti-air vs. aircraft).
+- [x] Multi-crew vehicle coordination (`VehicleCrewHolon`, `CrewSeatRole`) modeled as a local holonic `CommandNode` directing Driver and Gunner seats.
+- [x] AI LOD tiers (`AiLodTier`: `FullTactical`, `Simplified`, `StrategicOnly`) in `nemesis-core`.
 
-**Exit Criteria**: Multi-squad, combined-arms synthetic theatre scenarios demonstrate adaptive objective prioritization, reserve deployment, and cross-domain cooperation.
+**Exit Criteria**: Multi-squad, combined-arms synthetic theatre scenarios demonstrate adaptive objective prioritization, reserve deployment, and cross-domain cooperation. *(Met)*
 
 ---
 

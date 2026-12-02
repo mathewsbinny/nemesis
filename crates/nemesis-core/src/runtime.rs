@@ -204,6 +204,7 @@ impl NemesisRuntime {
                 agent_id: record.agent_id,
                 entity_id: record.entity_id,
                 state: record.state,
+                lod: record.lod,
                 command_node: record.command_node,
                 rng: record.rng.clone(),
             };
