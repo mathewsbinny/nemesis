@@ -20,7 +20,7 @@ use crate::domains::{
 };
 use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
-use crate::motor::{Aimer, SkillTier, WeaponTracker};
+use crate::motor::{AgentPerformanceProfile, Aimer, SkillProfile, SkillTier, WeaponTracker};
 use crate::perception::{BeliefState, ContactSource, SensorConfig};
 use crate::squad::{CoverQuery, CoverReservationTable, SquadPolicy};
 use crate::strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective};
@@ -94,12 +94,12 @@ struct PerAgentState {
 }
 
 impl PerAgentState {
-    fn new(objective: Option<Vec3>, skill: SkillTier) -> Self {
+    fn new(objective: Option<Vec3>, profile: SkillProfile) -> Self {
         Self {
             belief: BeliefState::new(),
             arbitrator: UtilityArbitrator::new(0.12),
             follower: PathFollower::new(0.8, 15),
-            aimer: Aimer::new(skill.profile()),
+            aimer: Aimer::new(profile.clamped_human_fair()),
             weapon: WeaponTracker::default(),
             active_goal: None,
             objective,
@@ -123,6 +123,7 @@ pub struct TacticalAgentManager {
     agents: BTreeMap<AgentId, PerAgentState>,
     default_objectives: BTreeMap<u32, Vec3>,
     skill_overrides: BTreeMap<u32, SkillTier>,
+    performance_overrides: BTreeMap<u32, AgentPerformanceProfile>,
     role_overrides: BTreeMap<u32, AgentRole>,
     rtb_positions: BTreeMap<FactionId, Vec3>,
     command_graph: CommandGraph,
@@ -165,6 +166,7 @@ impl TacticalAgentManager {
             agents: BTreeMap::new(),
             default_objectives: BTreeMap::new(),
             skill_overrides: BTreeMap::new(),
+            performance_overrides: BTreeMap::new(),
             role_overrides: BTreeMap::new(),
             rtb_positions: BTreeMap::new(),
             command_graph: CommandGraph::new(),
@@ -326,9 +328,45 @@ impl TacticalAgentManager {
     /// Assigns a skill tier (`Recruit`, `Regular`, `Veteran`, `Elite`) to an agent index.
     pub fn set_skill_tier(&mut self, agent_index: u32, tier: SkillTier) {
         self.skill_overrides.insert(agent_index, tier);
+        self.performance_overrides.remove(&agent_index);
         for (&id, st) in &mut self.agents {
             if id.index() == agent_index {
                 st.aimer.profile = tier.profile();
+            }
+        }
+    }
+
+    /// Assigns a continuous `AgentPerformanceProfile` (with hard human-fairness caps) to an agent.
+    pub fn set_performance_profile(
+        &mut self,
+        agent_index: u32,
+        profile: AgentPerformanceProfile,
+    ) {
+        let skill_prof = profile.to_skill_profile();
+        self.performance_overrides.insert(agent_index, profile);
+        for (&id, st) in &mut self.agents {
+            if id.index() == agent_index {
+                st.aimer.profile = skill_prof;
+            }
+        }
+    }
+
+    /// Returns the agent's assigned `AgentPerformanceProfile`, if any.
+    #[inline]
+    pub fn performance_profile(&self, agent_index: u32) -> Option<AgentPerformanceProfile> {
+        self.performance_overrides.get(&agent_index).copied()
+    }
+
+    /// Applies bounded in-match momentum (`[-0.05, +0.05]`) to an agent with a performance profile
+    /// and updates its live `Aimer` immediately while preserving all human-fairness caps.
+    pub fn add_agent_momentum(&mut self, agent_index: u32, delta: f32) {
+        if let Some(prof) = self.performance_overrides.get_mut(&agent_index) {
+            prof.add_momentum(delta);
+            let skill_prof = prof.to_skill_profile();
+            for (&id, st) in &mut self.agents {
+                if id.index() == agent_index {
+                    st.aimer.profile = skill_prof;
+                }
             }
         }
     }
@@ -752,15 +790,25 @@ impl AgentController for TacticalAgentManager {
             .unwrap_or_default();
 
         let default_obj = self.default_objectives.get(&agent.agent_id.index()).copied();
-        let skill = self
-            .skill_overrides
+        let perf_profile = self
+            .performance_overrides
             .get(&agent.agent_id.index())
-            .copied()
-            .unwrap_or(SkillTier::Regular);
+            .copied();
+        let skill_profile = perf_profile.map_or_else(
+            || {
+                self.skill_overrides
+                    .get(&agent.agent_id.index())
+                    .copied()
+                    .unwrap_or(SkillTier::Regular)
+                    .profile()
+            },
+            |p| p.to_skill_profile(),
+        );
+        let readiness = perf_profile.map_or(0.5, |p| p.effective_readiness());
         let st = self
             .agents
             .entry(agent.agent_id)
-            .or_insert_with(|| PerAgentState::new(default_obj, skill));
+            .or_insert_with(|| PerAgentState::new(default_obj, skill_profile));
 
         // Tick weapon cooldown, reload timer, and suppression decay.
         st.weapon.tick_decay();
@@ -794,7 +842,10 @@ impl AgentController for TacticalAgentManager {
         }
 
         // Report directly sensed contacts upward to parent squad CommandNode.
-        if let (Some(sender), Some(recipient)) = (agent_node_id, parent_squad_id) {
+        // Low-readiness agents spot/callout slightly less frequently (every other tick),
+        // while keeping perception 100% non-omniscient and deterministic.
+        let can_spot_this_tick = readiness >= 0.35 || world.tick.0.is_multiple_of(2);
+        if can_spot_this_tick && let (Some(sender), Some(recipient)) = (agent_node_id, parent_squad_id) {
             for rec in st.belief.contacts() {
                 if rec.source != ContactSource::Report && rec.last_sensed_tick == world.tick {
                     self.command_graph.send_report(Report {
@@ -877,12 +928,13 @@ impl AgentController for TacticalAgentManager {
         }
 
         // 2. Utility Arbitration ("What" to do), with deconflicted cover reservation,
-        // reload-in-cover desire, and suppression pressure.
+        // reload-in-cover desire, suppression pressure, and `combat_readiness` tactical discipline.
         let recently_hit = st.belief.recently_damaged(world.tick, 45);
         let reloading_or_empty = st.weapon.is_reloading() || st.weapon.needs_reload();
         let high_suppression = st.weapon.suppression >= 0.4;
-        let need_cover_check =
-            primary.is_some() && (health_ratio < 0.70 || recently_hit || reloading_or_empty || high_suppression);
+        let cover_hp_threshold = 0.58 + 0.24 * readiness;
+        let need_cover_check = primary.is_some()
+            && (health_ratio < cover_hp_threshold || recently_hit || reloading_or_empty || high_suppression);
         let cover_pos = if need_cover_check {
             primary.and_then(|p| {
                 self.cover_reservations.claim_cover(
@@ -904,12 +956,14 @@ impl AgentController for TacticalAgentManager {
 
         let risk_mod = active_order.map_or(0.0, |o| o.acceptable_risk * 0.25);
         let reload_bonus = if reloading_or_empty { 0.45 } else { 0.0 };
+        let readiness_cover_bonus = (readiness - 0.5) * 0.20;
         let take_cover_score = if cover_pos.is_some() && need_cover_check {
             (0.55
                 + (1.0 - health_ratio) * 0.75
                 + if recently_hit { 0.40 } else { 0.0 }
                 + st.weapon.suppression * 0.35
                 + reload_bonus
+                + readiness_cover_bonus
                 - risk_mod)
                 .max(0.0)
         } else {
@@ -921,15 +975,21 @@ impl AgentController for TacticalAgentManager {
             _ => 0.0,
         };
 
-        let order_score = active_order.map_or(0.0, |o| match o.mission {
-            MissionType::FlankTarget { .. } => 0.90 * o.priority,
-            MissionType::SuppressArea { .. } => 0.72 * o.priority,
-            MissionType::AssaultObjective(_) | MissionType::MoveTo(_) => 0.60 * o.priority,
-            MissionType::HoldPosition(_) => 0.50 * o.priority,
+        let order_compliance = 0.80 + 0.35 * readiness;
+        let order_score = active_order.map_or(0.0, |o| {
+            order_compliance
+                * match o.mission {
+                    MissionType::FlankTarget { .. } => 0.90 * o.priority,
+                    MissionType::SuppressArea { .. } => 0.72 * o.priority,
+                    MissionType::AssaultObjective(_) | MissionType::MoveTo(_) => 0.60 * o.priority,
+                    MissionType::HoldPosition(_) => 0.50 * o.priority,
+                }
         });
 
         let investigate_score = match primary {
-            Some(p) if !p.currently_visible && p.confidence > 0.2 => 0.55 * p.confidence,
+            Some(p) if !p.currently_visible && p.confidence > 0.2 => {
+                (0.75 + 0.40 * readiness) * 0.55 * p.confidence
+            }
             _ => 0.0,
         };
 

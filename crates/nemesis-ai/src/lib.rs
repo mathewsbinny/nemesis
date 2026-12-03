@@ -34,7 +34,11 @@ pub use learning::{
     MemoryError, OpponentModel, PerchRecord, StuckEscapeRecord, TacticalBandit, TacticalMemory,
     TacticalPlay,
 };
-pub use motor::{Aimer, SkillProfile, SkillTier, WeaponTracker};
+pub use motor::{
+    AgentPerformanceProfile, Aimer, HUMAN_MAX_TURN_RATE_RAD_PER_SEC, HUMAN_MIN_AIM_SPREAD_RAD,
+    HUMAN_MIN_REACTION_TICKS, MAX_EFFECTIVE_SKILL, MAX_MATCH_FORM_ABS, MAX_MOMENTUM_ABS,
+    MIN_EFFECTIVE_SKILL, SkillProfile, SkillTier, WeaponTracker,
+};
 pub use perception::{BeliefState, ContactRecord, ContactSource, SensorConfig};
 pub use squad::{CoverQuery, CoverReservationTable, SquadPolicy, SquadRole};
 pub use strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective};

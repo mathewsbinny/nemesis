@@ -1,7 +1,119 @@
-//! Human-like motor/aiming (`Aimer`, `SkillProfile`) and weapon/reload/suppression tracking.
+//! Human-like motor/aiming (`Aimer`, `SkillProfile`, `AgentPerformanceProfile`) and
+//! weapon/reload/burst/suppression tracking with strict anti-aimbot human-fairness caps.
 
-use nemesis_core::DeterministicRng;
-use nemesis_proto::{EntityId, Tick, Vec3};
+use nemesis_core::{DeterministicRng, RngDomain};
+use nemesis_proto::{EntityId, Tick, Vec3, WorldSeed};
+
+// ---------------------------------------------------------------------------
+// Mandatory Human-Fairness Guardrails (Anti-Aimbot Floors & Ceilings)
+// ---------------------------------------------------------------------------
+
+/// Lower clamp on `effective_skill`.
+pub const MIN_EFFECTIVE_SKILL: f32 = 0.10;
+/// Hard upper ceiling on `effective_skill` — never `1.0` perfection even at peak form.
+pub const MAX_EFFECTIVE_SKILL: f32 = 0.92;
+/// Hard minimum human reaction delay (`6 ticks` = `200 ms` at 30 Hz).
+pub const HUMAN_MIN_REACTION_TICKS: u64 = 6;
+/// Hard minimum angular aim spread (`0.025 rad` ≈ `1.43°`).
+pub const HUMAN_MIN_AIM_SPREAD_RAD: f32 = 0.025;
+/// Hard maximum angular turn rate (`6.5 rad/s` ≈ `372°/s`; prevents instant 180° snaps).
+pub const HUMAN_MAX_TURN_RATE_RAD_PER_SEC: f32 = 6.5;
+/// Maximum absolute per-match randomized form swing (`[-0.20, +0.20]`).
+pub const MAX_MATCH_FORM_ABS: f32 = 0.20;
+/// Maximum absolute bounded in-match momentum swing (`[-0.05, +0.05]`).
+pub const MAX_MOMENTUM_ABS: f32 = 0.05;
+
+/// Continuous, deterministic per-agent performance profile separating mechanical aim skill,
+/// tactical combat readiness, per-match randomized form, and bounded in-match momentum.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct AgentPerformanceProfile {
+    /// Baseline mechanical skill in `[0.0, 1.0]` (aim tracking, accuracy, burst discipline, lead).
+    pub base_skill: f32,
+    /// Baseline tactical discipline & alertness in `[0.0, 1.0]` (cover, flank response, spotting).
+    pub combat_readiness: f32,
+    /// Per-match randomized form in `[-0.20, +0.20]` (approximate bell curve).
+    pub match_form: f32,
+    /// Bounded in-match momentum in `[-0.05, +0.05]` for streaks vs. rough stretches.
+    pub momentum: f32,
+}
+
+impl Default for AgentPerformanceProfile {
+    fn default() -> Self {
+        Self {
+            base_skill: 0.50,
+            combat_readiness: 0.50,
+            match_form: 0.0,
+            momentum: 0.0,
+        }
+    }
+}
+
+impl AgentPerformanceProfile {
+    /// Creates a clamped profile with zero initial momentum.
+    pub fn new(base_skill: f32, combat_readiness: f32, match_form: f32) -> Self {
+        Self {
+            base_skill: base_skill.clamp(0.0, 1.0),
+            combat_readiness: combat_readiness.clamp(0.0, 1.0),
+            match_form: match_form.clamp(-MAX_MATCH_FORM_ABS, MAX_MATCH_FORM_ABS),
+            momentum: 0.0,
+        }
+    }
+
+    /// Deterministically rolls per-match form in `[-0.20, +0.20]` using an approximate bell curve
+    /// (average of 3 uniform RNG draws) seeded from `(world_seed, match_id, agent_id)`.
+    pub fn roll_match_form(world_seed: WorldSeed, match_id: u64, agent_id: u64) -> f32 {
+        let stream_id = match_id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ agent_id.rotate_left(17);
+        let mut rng = DeterministicRng::from_stream(world_seed, RngDomain::Agent, stream_id);
+        let avg = (rng.next_f32() + rng.next_f32() + rng.next_f32()) / 3.0; // [0, 1], bell-shaped
+        ((avg * 2.0 - 1.0) * MAX_MATCH_FORM_ABS).clamp(-MAX_MATCH_FORM_ABS, MAX_MATCH_FORM_ABS)
+    }
+
+    /// Adjusts bounded in-match momentum (`[-0.05, +0.05]`).
+    pub fn add_momentum(&mut self, delta: f32) {
+        self.momentum = (self.momentum + delta).clamp(-MAX_MOMENTUM_ABS, MAX_MOMENTUM_ABS);
+    }
+
+    /// Returns effective mechanical skill strictly clamped to `[0.10, 0.92]`.
+    #[inline]
+    pub fn effective_skill(&self) -> f32 {
+        (self.base_skill + self.match_form + self.momentum)
+            .clamp(MIN_EFFECTIVE_SKILL, MAX_EFFECTIVE_SKILL)
+    }
+
+    /// Returns effective tactical readiness strictly clamped to `[0.10, 0.95]`.
+    #[inline]
+    pub fn effective_readiness(&self) -> f32 {
+        (self.combat_readiness + self.match_form * 0.5 + self.momentum * 0.5).clamp(0.10, 0.95)
+    }
+
+    /// Derives a strictly human-fair `SkillProfile` obeying all anti-aimbot floors & ceilings.
+    pub fn to_skill_profile(&self) -> SkillProfile {
+        let s = self.effective_skill();
+        let r = self.effective_readiness();
+        // Normalized [0, 1] across the allowed effective range [0.10, 0.92].
+        let t = ((s - MIN_EFFECTIVE_SKILL) / (MAX_EFFECTIVE_SKILL - MIN_EFFECTIVE_SKILL))
+            .clamp(0.0, 1.0);
+        let rt = ((r - 0.10) / 0.85).clamp(0.0, 1.0);
+        // Reaction delay: 14 ticks (~467 ms) at low readiness/skill -> 6 ticks (200 ms) at peak.
+        let reaction_f = 14.0 - (0.5 * t + 0.5 * rt) * 8.0;
+        let reaction_delay_ticks = (reaction_f.round() as u64).max(HUMAN_MIN_REACTION_TICKS);
+        let max_turn_rate_rad_per_sec =
+            (3.2 + t * (HUMAN_MAX_TURN_RATE_RAD_PER_SEC - 3.2)).min(HUMAN_MAX_TURN_RATE_RAD_PER_SEC);
+        let aim_spread_rad =
+            (0.095 - t * (0.095 - HUMAN_MIN_AIM_SPREAD_RAD)).max(HUMAN_MIN_AIM_SPREAD_RAD);
+        let projectile_speed_mps = 115.0 + t * 85.0;
+        let fire_cone_cos = 0.93 + t * 0.045;
+
+        SkillProfile {
+            reaction_delay_ticks,
+            max_turn_rate_rad_per_sec,
+            aim_spread_rad,
+            projectile_speed_mps,
+            fire_cone_cos,
+        }
+        .clamped_human_fair()
+    }
+}
 
 /// Preset AI difficulty / skill tiers governing reaction time, turn rate, and accuracy.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Default, Debug)]
@@ -25,35 +137,64 @@ impl SkillTier {
         }
     }
 
+    pub const fn to_performance_profile(self) -> AgentPerformanceProfile {
+        match self {
+            Self::Recruit => AgentPerformanceProfile {
+                base_skill: 0.22,
+                combat_readiness: 0.25,
+                match_form: 0.0,
+                momentum: 0.0,
+            },
+            Self::Regular => AgentPerformanceProfile {
+                base_skill: 0.48,
+                combat_readiness: 0.50,
+                match_form: 0.0,
+                momentum: 0.0,
+            },
+            Self::Veteran => AgentPerformanceProfile {
+                base_skill: 0.72,
+                combat_readiness: 0.75,
+                match_form: 0.0,
+                momentum: 0.0,
+            },
+            Self::Elite => AgentPerformanceProfile {
+                base_skill: 0.88,
+                combat_readiness: 0.90,
+                match_form: 0.0,
+                momentum: 0.0,
+            },
+        }
+    }
+
     pub const fn profile(self) -> SkillProfile {
         match self {
             Self::Recruit => SkillProfile {
-                reaction_delay_ticks: 12,      // ~400ms at 30 Hz
+                reaction_delay_ticks: 12,      // 400 ms at 30 Hz
                 max_turn_rate_rad_per_sec: 3.5, // ~200 deg/s
                 aim_spread_rad: 0.08,
                 projectile_speed_mps: 120.0,
                 fire_cone_cos: 0.94,
             },
             Self::Regular => SkillProfile {
-                reaction_delay_ticks: 7,       // ~233ms at 30 Hz
-                max_turn_rate_rad_per_sec: 6.0, // ~344 deg/s
-                aim_spread_rad: 0.04,
+                reaction_delay_ticks: 9,       // 300 ms at 30 Hz
+                max_turn_rate_rad_per_sec: 4.8, // ~275 deg/s
+                aim_spread_rad: 0.055,
                 projectile_speed_mps: 150.0,
-                fire_cone_cos: 0.96,
+                fire_cone_cos: 0.955,
             },
             Self::Veteran => SkillProfile {
-                reaction_delay_ticks: 4,       // ~133ms at 30 Hz
-                max_turn_rate_rad_per_sec: 9.0, // ~515 deg/s
-                aim_spread_rad: 0.02,
+                reaction_delay_ticks: 7,       // 233 ms at 30 Hz
+                max_turn_rate_rad_per_sec: 5.8, // ~332 deg/s
+                aim_spread_rad: 0.036,
                 projectile_speed_mps: 180.0,
-                fire_cone_cos: 0.97,
+                fire_cone_cos: 0.968,
             },
             Self::Elite => SkillProfile {
-                reaction_delay_ticks: 2,        // ~66ms at 30 Hz
-                max_turn_rate_rad_per_sec: 14.0, // ~800 deg/s
-                aim_spread_rad: 0.008,
-                projectile_speed_mps: 220.0,
-                fire_cone_cos: 0.98,
+                reaction_delay_ticks: HUMAN_MIN_REACTION_TICKS, // 200 ms hard floor
+                max_turn_rate_rad_per_sec: HUMAN_MAX_TURN_RATE_RAD_PER_SEC, // ~372 deg/s hard cap
+                aim_spread_rad: HUMAN_MIN_AIM_SPREAD_RAD,       // ~1.43 deg hard floor
+                projectile_speed_mps: 200.0,
+                fire_cone_cos: 0.975,
             },
         }
     }
@@ -67,6 +208,22 @@ pub struct SkillProfile {
     pub aim_spread_rad: f32,
     pub projectile_speed_mps: f32,
     pub fire_cone_cos: f32,
+}
+
+impl SkillProfile {
+    /// Enforces all hard anti-aimbot human floors & ceilings regardless of how the profile was constructed.
+    #[must_use]
+    pub fn clamped_human_fair(self) -> Self {
+        Self {
+            reaction_delay_ticks: self.reaction_delay_ticks.max(HUMAN_MIN_REACTION_TICKS),
+            max_turn_rate_rad_per_sec: self
+                .max_turn_rate_rad_per_sec
+                .clamp(1.0, HUMAN_MAX_TURN_RATE_RAD_PER_SEC),
+            aim_spread_rad: self.aim_spread_rad.max(HUMAN_MIN_AIM_SPREAD_RAD),
+            projectile_speed_mps: self.projectile_speed_mps.max(20.0),
+            fire_cone_cos: self.fire_cone_cos.clamp(0.5, 0.985),
+        }
+    }
 }
 
 impl Default for SkillProfile {
@@ -87,10 +244,14 @@ pub struct Aimer {
 impl Aimer {
     pub fn new(profile: SkillProfile) -> Self {
         Self {
-            profile,
+            profile: profile.clamped_human_fair(),
             current_aim: Vec3::new(1.0, 0.0, 0.0),
             tracked_target: None,
         }
+    }
+
+    pub fn from_performance_profile(perf: AgentPerformanceProfile) -> Self {
+        Self::new(perf.to_skill_profile())
     }
 
     /// Updates aim smoothly toward a non-combat look direction (e.g., movement heading).
@@ -129,8 +290,9 @@ impl Aimer {
 
         let slewed = self.slew_toward(ideal_dir, dt_seconds);
 
-        // Apply deterministic RNG spread scaled by skill + suppression.
-        let spread = self.profile.aim_spread_rad * (1.0 + suppression * 2.0);
+        // Apply deterministic RNG spread scaled by skill + suppression, respecting human floor.
+        let eff = self.profile.clamped_human_fair();
+        let spread = eff.aim_spread_rad * (1.0 + suppression * 2.0);
         let yaw_jitter = rng.range_f32(-spread, spread);
         let cos_j = yaw_jitter.cos();
         let sin_j = yaw_jitter.sin();
@@ -141,9 +303,8 @@ impl Aimer {
         )
         .normalize_or_zero();
 
-        let reacted =
-            current_tick.0.saturating_sub(first_seen.0) >= self.profile.reaction_delay_ticks;
-        let aligned = slewed.dot(ideal_dir) >= self.profile.fire_cone_cos;
+        let reacted = current_tick.0.saturating_sub(first_seen.0) >= eff.reaction_delay_ticks;
+        let aligned = slewed.dot(ideal_dir) >= eff.fire_cone_cos;
 
         (jittered, reacted && aligned)
     }
@@ -163,14 +324,18 @@ impl Aimer {
             diff += core::f32::consts::TAU;
         }
 
-        let max_step = self.profile.max_turn_rate_rad_per_sec * dt_seconds.max(1e-4);
+        let max_rate = self
+            .profile
+            .max_turn_rate_rad_per_sec
+            .clamp(1.0, HUMAN_MAX_TURN_RATE_RAD_PER_SEC);
+        let max_step = max_rate * dt_seconds.max(1e-4);
         let new_yaw = cur_yaw + diff.clamp(-max_step, max_step);
         self.current_aim = Vec3::new(new_yaw.cos(), new_yaw.sin(), target.z).normalize_or_zero();
         self.current_aim
     }
 }
 
-/// Tracks per-agent magazine ammo, reload timer, and incoming fire suppression.
+/// Tracks per-agent magazine ammo, reload timer, controlled burst/recoil pauses, and suppression.
 #[derive(Copy, Clone, Debug)]
 pub struct WeaponTracker {
     pub mag_capacity: u32,
@@ -179,6 +344,11 @@ pub struct WeaponTracker {
     pub reload_ticks_remaining: u32,
     pub fire_interval_ticks: u32,
     pub cooldown_ticks: u32,
+    /// Controlled burst size before pausing for recoil recovery.
+    pub burst_length: u32,
+    pub shots_in_burst: u32,
+    /// Pause ticks after completing a burst.
+    pub burst_pause_ticks: u32,
     /// Suppression pressure in `[0.0, 1.0]` (increases spread and cover desire).
     pub suppression: f32,
 }
@@ -192,6 +362,9 @@ impl Default for WeaponTracker {
             reload_ticks_remaining: 0,
             fire_interval_ticks: 8,
             cooldown_ticks: 0,
+            burst_length: 4,
+            shots_in_burst: 0,
+            burst_pause_ticks: 6,
             suppression: 0.0,
         }
     }
@@ -235,7 +408,13 @@ impl WeaponTracker {
             return false;
         }
         self.ammo_in_mag -= 1;
-        self.cooldown_ticks = self.fire_interval_ticks;
+        self.shots_in_burst += 1;
+        if self.burst_length > 0 && self.shots_in_burst >= self.burst_length {
+            self.shots_in_burst = 0;
+            self.cooldown_ticks = self.fire_interval_ticks + self.burst_pause_ticks;
+        } else {
+            self.cooldown_ticks = self.fire_interval_ticks;
+        }
         true
     }
 }
@@ -303,5 +482,151 @@ mod tests {
         if let (Some(et), Some(rt)) = (elite_first_shot, recruit_first_shot) {
             assert!(et < rt, "expected Elite ({et}) to acquire faster than Recruit ({rt})");
         }
+    }
+
+    #[test]
+    fn peak_skill_plus_peak_form_still_enforces_human_fairness_caps() {
+        let mut perf = AgentPerformanceProfile::new(1.0, 1.0, 0.50);
+        perf.add_momentum(1.0); // must clamp to +0.05
+
+        assert!(
+            perf.effective_skill() <= MAX_EFFECTIVE_SKILL + 1e-6,
+            "effective_skill {} exceeded human ceiling {}",
+            perf.effective_skill(),
+            MAX_EFFECTIVE_SKILL
+        );
+        assert!(perf.match_form <= MAX_MATCH_FORM_ABS + 1e-6);
+        assert!(perf.momentum <= MAX_MOMENTUM_ABS + 1e-6);
+
+        let sp = perf.to_skill_profile();
+        assert!(
+            sp.reaction_delay_ticks >= HUMAN_MIN_REACTION_TICKS,
+            "reaction_delay_ticks {} below human floor {}",
+            sp.reaction_delay_ticks,
+            HUMAN_MIN_REACTION_TICKS
+        );
+        assert!(
+            sp.aim_spread_rad >= HUMAN_MIN_AIM_SPREAD_RAD - 1e-6,
+            "aim_spread_rad {} below human floor {}",
+            sp.aim_spread_rad,
+            HUMAN_MIN_AIM_SPREAD_RAD
+        );
+        assert!(
+            sp.max_turn_rate_rad_per_sec <= HUMAN_MAX_TURN_RATE_RAD_PER_SEC + 1e-6,
+            "max_turn_rate {} exceeded human ceiling {}",
+            sp.max_turn_rate_rad_per_sec,
+            HUMAN_MAX_TURN_RATE_RAD_PER_SEC
+        );
+
+        // Even if someone passes an intentionally superhuman SkillProfile into Aimer::new,
+        // Aimer clamps it to human-fair bounds and refuses to snap-180 or fire before reaction delay.
+        let superhuman = SkillProfile {
+            reaction_delay_ticks: 0,
+            max_turn_rate_rad_per_sec: 999.0,
+            aim_spread_rad: 0.0,
+            projectile_speed_mps: 200.0,
+            fire_cone_cos: 0.99,
+        };
+        let mut aimer = Aimer::new(superhuman);
+        let mut rng = DeterministicRng::from_stream(WorldSeed(77), RngDomain::Agent, 1);
+        let target = EntityId::new(42, 0);
+        // Target directly ahead (+X): still cannot fire during the minimum human reaction window.
+        for t in 1..=HUMAN_MIN_REACTION_TICKS {
+            let (_, fired) = aimer.track_target(
+                target,
+                Vec3::ZERO,
+                Vec3::new(15.0, 0.0, 0.0),
+                Vec3::ZERO,
+                Tick(t),
+                1.0 / 30.0,
+                0.0,
+                &mut rng,
+            );
+            assert!(
+                !fired,
+                "clamped peak bot must not fire on tick {t} (floor={HUMAN_MIN_REACTION_TICKS})"
+            );
+        }
+        // Target 180° behind (-X): single tick cannot snap behind; must slew at <= HUMAN_MAX_TURN_RATE.
+        let mut aimer_back = Aimer::new(superhuman);
+        let (dir1, fired1) = aimer_back.track_target(
+            EntityId::new(43, 0),
+            Vec3::ZERO,
+            Vec3::new(-15.0, 0.0, 0.0),
+            Vec3::ZERO,
+            Tick(1),
+            1.0 / 30.0,
+            0.0,
+            &mut rng,
+        );
+        assert!(!fired1);
+        assert!(
+            dir1.x > 0.5,
+            "single 1/30s tick must not snap 180 degrees behind (dir1={dir1:?})"
+        );
+    }
+
+    #[test]
+    fn match_form_is_deterministic_and_bell_distributed_across_lobby() {
+        let seed = WorldSeed(1337);
+        let mut forms = Vec::new();
+        for agent_id in 0..64u64 {
+            let f1 = AgentPerformanceProfile::roll_match_form(seed, 5, agent_id);
+            let f2 = AgentPerformanceProfile::roll_match_form(seed, 5, agent_id);
+            assert_eq!(f1.to_bits(), f2.to_bits(), "roll_match_form must be bit-deterministic");
+            assert!(
+                (-MAX_MATCH_FORM_ABS..=MAX_MATCH_FORM_ABS).contains(&f1),
+                "match_form {f1} out of bounds"
+            );
+            forms.push(f1);
+        }
+        // Different match_id produces a different lobby roll.
+        let next_match_0 = AgentPerformanceProfile::roll_match_form(seed, 6, 0);
+        assert_ne!(forms[0].to_bits(), next_match_0.to_bits());
+
+        // Check measurable spread across the lobby: both hot (+) and cold (-) players,
+        // and majority clustered near baseline (|form| <= 0.12) due to 3-draw triangular/bell roll.
+        let min_f = forms.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_f = forms.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let near_baseline = forms.iter().filter(|f| f.abs() <= 0.12).count();
+        assert!(min_f < -0.05 && max_f > 0.05, "expected real lobby spread, got [{min_f}, {max_f}]");
+        assert!(
+            near_baseline >= 36,
+            "expected bell-shaped clustering near baseline, got {near_baseline}/64"
+        );
+    }
+
+    #[test]
+    fn weapon_tracker_enforces_burst_pauses_and_reload_windows() {
+        let mut w = WeaponTracker::default();
+        assert!(w.try_fire());
+        let normal_cd = w.cooldown_ticks;
+        // Finish the rest of the 4-round burst.
+        for _ in 1..w.burst_length {
+            for _ in 0..normal_cd {
+                w.tick_decay();
+            }
+            assert!(w.try_fire());
+        }
+        assert!(
+            w.cooldown_ticks > normal_cd,
+            "end of burst must enforce recoil recovery pause ({} > {})",
+            w.cooldown_ticks,
+            normal_cd
+        );
+        // Empty the rest of the magazine and verify reload window blocks firing.
+        while w.ammo_in_mag > 0 {
+            w.tick_decay();
+            let _ = w.try_fire();
+        }
+        assert!(w.needs_reload());
+        w.start_reload();
+        assert!(w.is_reloading());
+        assert!(!w.try_fire(), "must not fire while reloading");
+        for _ in 0..w.reload_duration_ticks {
+            w.tick_decay();
+        }
+        assert!(!w.is_reloading());
+        assert_eq!(w.ammo_in_mag, w.mag_capacity);
     }
 }
