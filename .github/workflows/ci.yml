@@ -1,5 +1,5 @@
-# nemesis's checks on every push and pull request: the committed Cargo.lock, rustfmt, clippy with warnings as
-# errors, and the workspace's tests. nemesis has no dependencies and no platform code, so Linux is enough.
+# nemesis's checks on every push and pull request: rustfmt, clippy with warnings as errors, and the workspace's
+# tests. nemesis has no dependencies and no platform code, so Linux is enough (Cargo.lock is not committed).
 name: ci
 
 on:
@@ -37,14 +37,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Cargo.lock is current (--locked)
-        run: cargo metadata --locked --format-version 1 > /dev/null
-
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 
       - name: cargo clippy -D warnings
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: cargo test
-        run: cargo test --locked --workspace
+        run: cargo test --workspace
