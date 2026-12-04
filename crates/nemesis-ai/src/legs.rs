@@ -68,6 +68,8 @@ pub struct LegStats {
     pub failures: u32,
     /// Why the last failed plan failed.
     pub last_failure: Option<PlanError>,
+    /// Mounts that timed out (the host did not seat the agent).
+    pub board_timeouts: u32,
 }
 
 /// The agent as the executor sees it this tick.
@@ -110,6 +112,9 @@ pub struct LegTuning {
     pub plan_retry_ticks: u32,
     /// Ticks allowed for a mount or dismount before a replan.
     pub seat_timeout_ticks: u32,
+    /// After a mount times out, ticks the agent plans on foot only (the host never seated it: without this the
+    /// replan picks the same vehicle and the agent stands at it for good).
+    pub seat_refuse_ticks: u32,
     /// Ticks between `check_plan` calls.
     pub check_every: u32,
     /// Ticks per second (seat waits are planned in seconds).
@@ -129,6 +134,7 @@ impl Default for LegTuning {
             unstick_ticks: 20,
             plan_retry_ticks: 30,
             seat_timeout_ticks: 150,
+            seat_refuse_ticks: 1800,
             check_every: 15,
             tick_hz: 30,
         }
@@ -162,6 +168,8 @@ pub struct LegExecutor {
     unstick_left: bool,
     /// A failed plan's goal is not planned again before this tick.
     retry_at: Tick,
+    /// Plans use no vehicle before this tick (a mount timed out).
+    foot_only_until: Tick,
     pub stats: LegStats,
     pub tuning: LegTuning,
 }
@@ -201,6 +209,7 @@ impl LegExecutor {
             unstick_dir: Vec3::ZERO,
             unstick_left: false,
             retry_at: Tick(0),
+            foot_only_until: Tick(0),
             stats: LegStats::default(),
             tuning,
         }
@@ -281,7 +290,7 @@ impl LegExecutor {
             goal,
             now,
             profile: a.profile,
-            vehicles: None,
+            vehicles: (now < self.foot_only_until).then(Vec::new),
         };
         match nav.plan(&req, overlay) {
             Ok(p) => {
@@ -442,6 +451,10 @@ impl LegExecutor {
         {
             want = true;
             self.stats.replans_check += 1;
+            if self.phase == LegPhase::Boarding {
+                self.stats.board_timeouts += 1;
+                self.foot_only_until = Tick(now.0 + u64::from(self.tuning.seat_refuse_ticks));
+            }
         }
         if want && let Err(e) = self.replan(nav, a, goal, now, overlay) {
             return LegStatus::Failed(e);
@@ -883,5 +896,124 @@ mod tests {
         }
         assert!(ex.stats.replans_stuck >= 1, "{:?}", ex.stats);
         assert!(sidestep && jumped, "side-step {sidestep}, jump {jumped}");
+    }
+
+    /// Plans through a jeep at (5, 0) when vehicles are allowed, else on foot; never seats anyone.
+    #[derive(Debug, Default)]
+    struct JeepWorld {
+        foot_only_plans: u32,
+    }
+
+    impl NavWorld for JeepWorld {
+        fn is_traversable(&self, _p: Vec3, _d: nemesis_proto::LocomotionDomain) -> bool {
+            true
+        }
+        fn find_path(
+            &self,
+            _s: Vec3,
+            _g: Vec3,
+            _d: nemesis_proto::LocomotionDomain,
+            _c: &dyn CostOverlay,
+        ) -> Option<nemesis_nav::NavPath> {
+            None
+        }
+        fn plan(
+            &mut self,
+            req: &NavPlanRequest,
+            _c: &dyn CostOverlay,
+        ) -> Result<NavPlan, PlanError> {
+            let NavStart::Foot(start) = req.start else {
+                return Err(PlanError::Unsupported);
+            };
+            let leg = |mode, end: Vec3, enter, exit| NavLeg {
+                mode,
+                vehicle: None,
+                seat: None,
+                role: None,
+                start,
+                end,
+                points: vec![
+                    nemesis_nav::LegWaypoint::at(start),
+                    nemesis_nav::LegWaypoint::at(end),
+                ],
+                refined: true,
+                enter,
+                exit,
+                t_start_s: 0.0,
+                eta_s: 1.0,
+                danger: 0.0,
+                end_yaw: None,
+            };
+            let legs = if req.vehicles.as_ref().is_some_and(Vec::is_empty) {
+                self.foot_only_plans += 1;
+                vec![leg(
+                    LegMode::Foot,
+                    req.goal,
+                    LegTransition::None,
+                    LegTransition::None,
+                )]
+            } else {
+                let board = LegTransition::Board {
+                    vehicle: EntityId::new(7, 0),
+                    seat: 0,
+                    role: SeatRole::Driver,
+                    wait_s: 0.0,
+                };
+                vec![
+                    leg(
+                        LegMode::Foot,
+                        Vec3::new(5.0, 0.0, 0.0),
+                        LegTransition::None,
+                        board,
+                    ),
+                    leg(LegMode::Ground, req.goal, board, LegTransition::None),
+                ]
+            };
+            Ok(NavPlan {
+                id: nemesis_nav::PlanId(1),
+                legs,
+                eta_s: 1.0,
+                cost: 1.0,
+                danger: 0.0,
+                made_at: req.now,
+            })
+        }
+    }
+
+    #[test]
+    fn a_mount_the_host_never_seats_times_out_to_a_plan_on_foot() {
+        // The host does not seat the agent (BOT-MOVE1 live: bots stood at their vehicles for the whole session):
+        // after the seat timeout the agent plans on foot and walks on.
+        let mut nav = JeepWorld::default();
+        let mut ex = LegExecutor::default();
+        let mut a = LegAgent {
+            agent: AgentId::new(0, 0),
+            entity: EntityId::new(0, 0),
+            faction: FactionId(1),
+            pos: Vec3::ZERO,
+            vel: Vec3::ZERO,
+            yaw: 0.0,
+            in_vehicle: false,
+            profile: NavAgentProfile::default(),
+        };
+        let goal = Vec3::new(40.0, 0.0, 0.0);
+        let mut mounted_asks = 0;
+        for t in 1..600u64 {
+            let mut out = AgentIntents::default();
+            let _ = ex.tick(&mut nav, &a, Some(goal), Tick(t), &NoOverlay, &mut out);
+            if matches!(out.seat_command, SeatCommand::Mount { .. }) {
+                mounted_asks += 1;
+            }
+            let step = out
+                .locomotion
+                .move_dir
+                .normalize_or_zero()
+                .scale(out.locomotion.desired_speed / 30.0);
+            a.pos = a.pos + step;
+        }
+        assert!(mounted_asks > 0, "never asked to mount");
+        assert_eq!(ex.stats.board_timeouts, 1, "{:?}", ex.stats);
+        assert!(nav.foot_only_plans >= 1, "{:?}", ex.stats);
+        assert!(a.pos.x > 20.0, "stood at the jeep: {:?}", a.pos);
     }
 }
