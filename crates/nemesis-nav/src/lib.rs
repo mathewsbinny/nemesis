@@ -1,14 +1,22 @@
 //! `nemesis-nav`: Pluggable navigation backends, deterministic A* pathfinding,
-//! semantic waypoint graphs, path smoothing, and local steering.
+//! semantic waypoint graphs, path smoothing, local steering, and the multi-domain `NavWorld`
+//! contract that richer navigation libraries implement (multimodal plans, seats, tactics, events).
 
 pub mod backend;
 pub mod graph;
 pub mod grid;
 pub mod navmesh;
 pub mod steering;
+pub mod world;
 
 pub use backend::{NavBackend, NavPath};
 pub use graph::{WaypointEdge, WaypointFlags, WaypointGraph, WaypointId, WaypointNode};
 pub use grid::NavGrid2D;
 pub use navmesh::{NavMesh, NavPoly, PolyFlags, PolyId, PolyPortal};
 pub use steering::{PathFollower, blend_steering, compute_separation};
+pub use world::{
+    BackendWorld, CostOverlay, LegMode, LegTransition, LegWaypoint, ModeSet, NavAgentProfile,
+    NavCaps, NavChange, NavCover, NavCoverQuery, NavEvent, NavLane, NavLeg, NavPerch, NavPlan,
+    NavPlanRequest, NavStart, NavVehicleState, NavWorld, NoOverlay, PerchQuery, PerchRole,
+    PlanError, PlanId, ReplanReason, SeatRole, WaypointAction, WorldAsBackend, nav_event_kind,
+};

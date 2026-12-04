@@ -9,15 +9,18 @@ pub mod decision;
 pub mod domains;
 pub mod influence;
 pub mod learning;
+pub mod legs;
 pub mod motor;
 pub mod perception;
+pub mod perch;
+pub mod spread;
 pub mod squad;
 pub mod strategic;
 pub mod telemetry;
 pub mod vehicles;
 
 pub use channels::{AgentIntents, AimChannel, EngagementChannel, IntentChannel, LocomotionChannel};
-pub use combat::{TacticalAgentManager, TacticalIntent, find_cover_position};
+pub use combat::{NavAgentStatus, TacticalAgentManager, TacticalIntent, find_cover_position};
 pub use command::{
     CommandGraph, CommandNode, MissionType, Order, OrderProgress, OrderRequest, Report, ReportKind,
     RulesOfEngagement, SituationPicture, SubordinateStatus,
@@ -32,12 +35,18 @@ pub use learning::{
     MemoryError, OpponentModel, PerchRecord, StuckEscapeRecord, TacticalBandit, TacticalMemory,
     TacticalPlay,
 };
+pub use legs::{LegAgent, LegExecutor, LegPhase, LegStats, LegStatus, LegTuning, vehicle_axes};
 pub use motor::{
     AgentPerformanceProfile, Aimer, HUMAN_MAX_TURN_RATE_RAD_PER_SEC, HUMAN_MIN_AIM_SPREAD_RAD,
     HUMAN_MIN_REACTION_TICKS, MAX_EFFECTIVE_SKILL, MAX_MATCH_FORM_ABS, MAX_MOMENTUM_ABS,
     MIN_EFFECTIVE_SKILL, SkillProfile, SkillTier, WeaponTracker,
 };
 pub use perception::{BeliefState, ContactRecord, ContactSource, SensorConfig};
+pub use perch::{PerchBoard, PerchState, PerchTuning, RelocateReason, seed_perch_memory};
+pub use spread::{
+    ApproachSlot, CrowdingMap, LaneChoice, NavTuning, ObjectiveSlots, TacticalOverlay, ThreatZone,
+    assign_lane, distance_to_polyline, point_along, route_overlap,
+};
 pub use squad::{CoverQuery, CoverReservationTable, SquadPolicy, SquadRole};
 pub use strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective};
 pub use telemetry::{

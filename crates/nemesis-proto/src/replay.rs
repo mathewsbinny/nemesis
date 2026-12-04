@@ -6,8 +6,8 @@ use crate::ids::{EntityId, FactionId, ObstacleId, Tick, WorldSeed, ZoneId};
 use crate::math::{Aabb, Transform, Vec3};
 use crate::protocol::{
     CURRENT_PROTOCOL_VERSION, EntitySpawn, EntityStateFlags, EntityUpdate, HostCapabilities,
-    LocomotionDomain, ObstacleDelta, ProtocolVersion, SpatialQueryResponse, WorldEvent,
-    WorldStepInput,
+    LocomotionDomain, NavEventRecord, ObstacleDelta, ProtocolVersion, SpatialQueryResponse,
+    WorldEvent, WorldStepInput,
 };
 
 const REPLAY_MAGIC: [u8; 4] = *b"NEMR";
@@ -233,6 +233,14 @@ fn encode_input(w: &mut Writer, input: &WorldStepInput) {
 
     w.u32(input.events.len() as u32);
     for e in &input.events {
+        if let WorldEvent::Nav(rec) = e {
+            // Protocol 0.2: tag 3, kind, payload length, payload.
+            w.u8(3);
+            w.u16(rec.kind);
+            w.u32(rec.payload.len() as u32);
+            w.bytes(&rec.payload);
+            continue;
+        }
         match *e {
             WorldEvent::DamageTaken {
                 victim,
@@ -279,6 +287,7 @@ fn encode_input(w: &mut Writer, input: &WorldStepInput) {
                     None => w.u8(0),
                 }
             }
+            WorldEvent::Nav(_) => {}
         }
     }
 
@@ -425,6 +434,12 @@ fn decode_input(r: &mut Reader<'_>) -> Result<WorldStepInput, ReplayError> {
                 };
                 events.push(WorldEvent::ZoneControlChanged { zone, owner });
             }
+            3 => {
+                let kind = r.u16()?;
+                let len = r.u32()? as usize;
+                let payload = r.slice(len)?.to_vec();
+                events.push(WorldEvent::Nav(NavEventRecord { kind, payload }));
+            }
             tag => {
                 return Err(ReplayError::InvalidTag {
                     context: "WorldEvent",
@@ -509,6 +524,19 @@ impl<'a> Reader<'a> {
         Ok(self.fixed_bytes::<1>()?[0])
     }
 
+    fn slice(&mut self, len: usize) -> Result<&'a [u8], ReplayError> {
+        let end = self
+            .pos
+            .checked_add(len)
+            .ok_or(ReplayError::UnexpectedEof)?;
+        if end > self.data.len() {
+            return Err(ReplayError::UnexpectedEof);
+        }
+        let out = &self.data[self.pos..end];
+        self.pos = end;
+        Ok(out)
+    }
+
     fn bool(&mut self) -> Result<bool, ReplayError> {
         match self.u8()? {
             0 => Ok(false),
@@ -577,6 +605,59 @@ mod tests {
         let bytes = replay.encode();
         let decoded = ReplayFile::decode(&bytes);
         assert_eq!(decoded, Ok(replay));
+    }
+
+    #[test]
+    fn replay_roundtrips_nav_events() {
+        let mut input = WorldStepInput::empty(Tick(7), 1.0 / 30.0);
+        input.events.push(WorldEvent::Nav(NavEventRecord {
+            kind: 1,
+            payload: vec![1, 2, 3, 4, 5, 6, 7],
+        }));
+        input.events.push(WorldEvent::ZoneControlChanged {
+            zone: ZoneId(3),
+            owner: Some(FactionId(1)),
+        });
+        input.events.push(WorldEvent::Nav(NavEventRecord {
+            kind: 0x8001,
+            payload: Vec::new(),
+        }));
+        let replay = ReplayFile {
+            header: ReplayHeader {
+                protocol_version: CURRENT_PROTOCOL_VERSION,
+                seed: WorldSeed(9),
+                capabilities: HostCapabilities::default(),
+            },
+            frames: vec![ReplayFrame {
+                input,
+                expected_state_hash: None,
+            }],
+        };
+        let bytes = replay.encode();
+        assert_eq!(ReplayFile::decode(&bytes), Ok(replay));
+        // A truncated payload is an error, not a panic.
+        assert!(ReplayFile::decode(&bytes[..bytes.len() - 20]).is_err());
+    }
+
+    #[test]
+    fn replay_reads_protocol_0_1_streams() {
+        // A 0.1 stream (no Nav events) decodes under 0.2: the minor version is additive.
+        let replay = ReplayFile {
+            header: ReplayHeader {
+                protocol_version: ProtocolVersion { major: 0, minor: 1 },
+                seed: WorldSeed(5),
+                capabilities: HostCapabilities::default(),
+            },
+            frames: vec![ReplayFrame {
+                input: WorldStepInput::empty(Tick(1), 0.05),
+                expected_state_hash: Some(1),
+            }],
+        };
+        let decoded = ReplayFile::decode(&replay.encode());
+        assert_eq!(
+            decoded.map(|r| r.header.protocol_version),
+            Ok(ProtocolVersion { major: 0, minor: 1 })
+        );
     }
 
     #[test]

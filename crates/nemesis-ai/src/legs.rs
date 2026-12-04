@@ -1,0 +1,780 @@
+//! The leg executor (round CW12): walks a multimodal `NavPlan` leg by leg, emitting locomotion, seat and vehicle
+//! commands, and replans when the navigation world says the plan no longer holds.
+//!
+//! Per leg (docs: `nemesis_nav::world`):
+//! - **Foot / swim legs** follow their points; at a waypoint whose action is a ladder the agent holds forward
+//!   (the move direction keeps its vertical part), a jump-up sets `JUMP`, a door sets `INTERACT`; a breach is
+//!   walked through (the backend only routes through open breaches, and replans when one opens).
+//! - **Board**: at the leg's end the agent stops and sends `SeatCommand::Mount` until the host reports
+//!   `IN_VEHICLE` (a passenger first waits up to the plan's `wait_s` for the driver); too long means a replan.
+//! - **Vehicle legs as the driver** follow the leg's points at the leg's planned average speed (vehicle legs may
+//!   arrive as a first window and are refined again near its end), with throttle / steer / pitch / roll /
+//!   collective synthesised from the direction in the vehicle's frame (hosts with calibrated controllers may use
+//!   the backend's own steering instead).
+//! - **Riding** (passenger, gunner) emits nothing until the vehicle has stopped at the leg's end, or anywhere
+//!   after a stop of 3 s once it has moved (a pilot landing elsewhere): then it dismounts and replans from there.
+//! - **Dismount / beach / dock / land**: stop (brake), `SeatCommand::Dismount` once slow, the next leg starts
+//!   when the host clears `IN_VEHICLE`. **Parachute** exits jump (`Dismount` + `DEPLOY_CHUTE`) over the drop
+//!   point; the parachute leg glides towards its end holding `DEPLOY_CHUTE`.
+//! - **Replanning**: when the goal moves, every 15 ticks if the backend's `check_plan` fails (vehicle gone,
+//!   seat taken, reservation lost, vehicle moved), when the backend's version moves (destruction rebuilt tiles or
+//!   opened a breach), and when the agent stops making progress. New plans start in whatever mode the agent is in
+//!   (on foot, seated, falling).
+//!
+//! Deterministic: no clocks, no randomness; times are ticks.
+
+use nemesis_nav::{
+    CostOverlay, LegMode, LegTransition, NavAgentProfile, NavLeg, NavPlan, NavPlanRequest,
+    NavStart, NavWorld, PlanError, SeatRole, WaypointAction,
+};
+use nemesis_proto::{AgentId, EntityId, FactionId, SeatCommand, Tick, Vec3, VehicleControlAxes};
+
+use crate::channels::AgentIntents;
+
+/// What the executor is doing.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum LegPhase {
+    /// No plan.
+    Idle,
+    /// Following the current leg's points.
+    Moving,
+    /// At a board point, mounting.
+    Boarding,
+    /// At the end of a vehicle leg, getting out.
+    Dismounting,
+    /// At the goal.
+    Arrived,
+}
+
+/// What the executor reports after a tick.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum LegStatus {
+    Idle,
+    Running,
+    Arrived,
+    Failed(PlanError),
+}
+
+/// Counters for tests, telemetry and tuning.
+#[derive(Copy, Clone, Eq, PartialEq, Default, Debug)]
+pub struct LegStats {
+    pub plans: u32,
+    pub replans_world: u32,
+    pub replans_check: u32,
+    pub replans_stuck: u32,
+    pub mounts: u32,
+    pub dismounts: u32,
+    pub legs_done: u32,
+    pub failures: u32,
+}
+
+/// The agent as the executor sees it this tick.
+#[derive(Copy, Clone, Debug)]
+pub struct LegAgent {
+    pub agent: AgentId,
+    pub entity: EntityId,
+    pub faction: FactionId,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub yaw: f32,
+    /// The host reports the agent seated in a vehicle (`EntityStateFlags::IN_VEHICLE`).
+    pub in_vehicle: bool,
+    pub profile: NavAgentProfile,
+}
+
+/// Executor tuning.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct LegTuning {
+    /// Waypoint reached within this plan distance on foot, metres.
+    pub foot_arrive_m: f32,
+    /// Walking / running speed, m/s.
+    pub foot_speed: f32,
+    /// Swimming speed, m/s.
+    pub swim_speed: f32,
+    /// Parachute glide speed, m/s.
+    pub glide_speed: f32,
+    /// Vehicle legs: waypoint radius, metres, per mode (ground, boat, heli, plane).
+    pub vehicle_arrive_m: [f32; 4],
+    /// Ticks without 0.5 m of progress before a stuck replan.
+    pub stuck_ticks: u32,
+    /// Ticks allowed for a mount or dismount before a replan.
+    pub seat_timeout_ticks: u32,
+    /// Ticks between `check_plan` calls.
+    pub check_every: u32,
+    /// Ticks per second (seat waits are planned in seconds).
+    pub tick_hz: u32,
+}
+
+impl Default for LegTuning {
+    fn default() -> Self {
+        Self {
+            foot_arrive_m: 0.8,
+            foot_speed: 4.5,
+            swim_speed: 1.5,
+            glide_speed: 5.0,
+            vehicle_arrive_m: [3.0, 5.0, 8.0, 40.0],
+            stuck_ticks: 90,
+            seat_timeout_ticks: 150,
+            check_every: 15,
+            tick_hz: 30,
+        }
+    }
+}
+
+/// Walks multimodal plans (see the module documentation).
+#[derive(Clone, Debug)]
+pub struct LegExecutor {
+    plan: Option<NavPlan>,
+    leg: usize,
+    wp: usize,
+    phase: LegPhase,
+    phase_since: Tick,
+    goal: Option<Vec3>,
+    planned_at: Tick,
+    version: u64,
+    seated: Option<(EntityId, u8)>,
+    falling: bool,
+    best_dist: f32,
+    best_at: Tick,
+    ride_moved: f32,
+    ride_board_pos: Vec3,
+    stopped_since: Option<Tick>,
+    pub stats: LegStats,
+    pub tuning: LegTuning,
+}
+
+impl Default for LegExecutor {
+    fn default() -> Self {
+        Self::new(LegTuning::default())
+    }
+}
+
+fn plan_dist(a: Vec3, b: Vec3) -> f32 {
+    let dx = a.x - b.x;
+    let dy = a.y - b.y;
+    (dx * dx + dy * dy).sqrt()
+}
+
+impl LegExecutor {
+    pub fn new(tuning: LegTuning) -> Self {
+        Self {
+            plan: None,
+            leg: 0,
+            wp: 0,
+            phase: LegPhase::Idle,
+            phase_since: Tick(0),
+            goal: None,
+            planned_at: Tick(0),
+            version: 0,
+            seated: None,
+            falling: false,
+            best_dist: f32::MAX,
+            best_at: Tick(0),
+            ride_moved: 0.0,
+            ride_board_pos: Vec3::ZERO,
+            stopped_since: None,
+            stats: LegStats::default(),
+            tuning,
+        }
+    }
+
+    /// The plan being executed.
+    pub fn plan(&self) -> Option<&NavPlan> {
+        self.plan.as_ref()
+    }
+
+    /// The current leg.
+    pub fn current_leg(&self) -> Option<&NavLeg> {
+        self.plan.as_ref().and_then(|p| p.legs.get(self.leg))
+    }
+
+    /// Index of the current leg.
+    pub const fn leg_index(&self) -> usize {
+        self.leg
+    }
+
+    pub const fn phase(&self) -> LegPhase {
+        self.phase
+    }
+
+    /// The seat the executor believes it occupies.
+    pub const fn seated(&self) -> Option<(EntityId, u8)> {
+        self.seated
+    }
+
+    /// Forgets the plan (releasing it in the backend).
+    pub fn clear(&mut self, nav: &mut dyn NavWorld, entity: EntityId) {
+        if let Some(p) = self.plan.take() {
+            nav.release_plan(p.id, entity);
+        }
+        self.phase = LegPhase::Idle;
+        self.goal = None;
+    }
+
+    fn start_of(&self, a: &LegAgent) -> NavStart {
+        if a.in_vehicle
+            && let Some((vehicle, seat)) = self.seated
+        {
+            return NavStart::InVehicle {
+                vehicle,
+                seat,
+                pos: a.pos,
+            };
+        }
+        if self.falling {
+            return NavStart::Falling {
+                pos: a.pos,
+                parachute: true,
+            };
+        }
+        NavStart::Foot(a.pos)
+    }
+
+    fn replan(
+        &mut self,
+        nav: &mut dyn NavWorld,
+        a: &LegAgent,
+        goal: Vec3,
+        now: Tick,
+        overlay: &dyn CostOverlay,
+    ) -> Result<(), PlanError> {
+        if let Some(p) = self.plan.take() {
+            nav.release_plan(p.id, a.entity);
+        }
+        self.goal = Some(goal);
+        self.planned_at = now;
+        self.version = nav.version();
+        self.stats.plans += 1;
+        let req = NavPlanRequest {
+            agent: a.agent,
+            entity: a.entity,
+            faction: a.faction,
+            start: self.start_of(a),
+            goal,
+            now,
+            profile: a.profile,
+            vehicles: None,
+        };
+        match nav.plan(&req, overlay) {
+            Ok(p) => {
+                self.plan = Some(p);
+                self.leg = 0;
+                self.enter_leg(nav, a, now);
+                Ok(())
+            }
+            Err(e) => {
+                self.stats.failures += 1;
+                self.phase = LegPhase::Idle;
+                Err(e)
+            }
+        }
+    }
+
+    fn enter_leg(&mut self, nav: &mut dyn NavWorld, a: &LegAgent, now: Tick) {
+        self.wp = 1;
+        self.phase = LegPhase::Moving;
+        self.phase_since = now;
+        self.best_dist = f32::MAX;
+        self.best_at = now;
+        self.stopped_since = None;
+        self.ride_moved = 0.0;
+        self.ride_board_pos = a.pos;
+        let Some(plan) = self.plan.as_ref() else {
+            return;
+        };
+        let id = plan.id;
+        let needs_refine = plan.legs.get(self.leg).is_some_and(|l| !l.refined);
+        if needs_refine
+            && let Some(leg) = nav.refine_leg(id, self.leg, Some(a.pos))
+            && let Some(p) = self.plan.as_mut()
+            && let Some(slot) = p.legs.get_mut(self.leg)
+        {
+            *slot = leg;
+        }
+        let mut skip_to = None;
+        let mut falling = self.falling;
+        if let Some(leg) = self.plan.as_ref().and_then(|p| p.legs.get(self.leg)) {
+            falling = leg.mode == LegMode::Parachute;
+            // Skip points already behind the agent (a refined window starts where the agent is).
+            if leg.points.len() > 2 {
+                let mut best = (f32::MAX, 1usize);
+                for (i, w) in leg.points.iter().enumerate().skip(1).take(4) {
+                    let d = plan_dist(w.pos, a.pos);
+                    if d < best.0 {
+                        best = (d, i);
+                    }
+                }
+                if best.0 < self.tuning.foot_arrive_m {
+                    skip_to = Some((best.1 + 1).min(leg.points.len() - 1));
+                }
+            }
+        }
+        self.falling = falling;
+        if let Some(w) = skip_to {
+            self.wp = w;
+        }
+    }
+
+    fn next_leg(&mut self, nav: &mut dyn NavWorld, a: &LegAgent, now: Tick) {
+        self.stats.legs_done += 1;
+        self.leg += 1;
+        let done = self.plan.as_ref().is_none_or(|p| self.leg >= p.legs.len());
+        if done {
+            self.phase = LegPhase::Arrived;
+            self.phase_since = now;
+            return;
+        }
+        self.enter_leg(nav, a, now);
+    }
+
+    /// One tick: plan if needed, then execute the current leg into `out` (locomotion, seat command, vehicle
+    /// axes, chute and jump flags). `goal` is where the decision layer wants the agent (reached on foot).
+    pub fn tick(
+        &mut self,
+        nav: &mut dyn NavWorld,
+        a: &LegAgent,
+        goal: Option<Vec3>,
+        now: Tick,
+        overlay: &dyn CostOverlay,
+        out: &mut AgentIntents,
+    ) -> LegStatus {
+        // Seat bookkeeping from the host's flag.
+        if !a.in_vehicle && self.seated.is_some() && self.phase != LegPhase::Boarding {
+            self.seated = None;
+        }
+        let Some(goal) = goal else {
+            if self.plan.is_some() {
+                self.clear(nav, a.entity);
+            }
+            return LegStatus::Idle;
+        };
+
+        // Replanning triggers.
+        let mut want = match (self.plan.as_ref(), self.goal) {
+            (None, _) | (_, None) => true,
+            (Some(_), Some(g)) => {
+                let moved = goal.distance(g);
+                moved > 2.0_f32.max(0.1 * plan_dist(a.pos, goal))
+                    && now.0 >= self.planned_at.0 + u64::from(self.tuning.check_every)
+            }
+        };
+        if !want
+            && self.plan.is_some()
+            && nav.version() != self.version
+            && !matches!(self.phase, LegPhase::Boarding | LegPhase::Dismounting)
+        {
+            want = true;
+            self.stats.replans_world += 1;
+        }
+        if !want
+            && let Some(p) = self.plan.as_ref()
+            && self.phase != LegPhase::Arrived
+            && (now.0 - self.planned_at.0).is_multiple_of(u64::from(self.tuning.check_every.max(1)))
+            && nav.check_plan(p.id, a.entity, now).is_err()
+        {
+            want = true;
+            self.stats.replans_check += 1;
+        }
+        if !want
+            && self.phase == LegPhase::Moving
+            && now.0 >= self.best_at.0 + u64::from(self.tuning.stuck_ticks)
+            && !self.riding()
+        {
+            want = true;
+            self.stats.replans_stuck += 1;
+        }
+        if !want
+            && matches!(self.phase, LegPhase::Boarding | LegPhase::Dismounting)
+            && now.0 >= self.phase_since.0 + u64::from(self.seat_timeout())
+        {
+            want = true;
+            self.stats.replans_check += 1;
+        }
+        if want && let Err(e) = self.replan(nav, a, goal, now, overlay) {
+            return LegStatus::Failed(e);
+        }
+
+        let Some(leg) = self.current_leg().cloned() else {
+            return LegStatus::Idle;
+        };
+        match self.phase {
+            LegPhase::Arrived => {
+                out.locomotion.desired_speed = 0.0;
+                return LegStatus::Arrived;
+            }
+            LegPhase::Boarding => {
+                self.tick_boarding(nav, a, &leg, now, out);
+                return LegStatus::Running;
+            }
+            LegPhase::Dismounting => {
+                self.tick_dismounting(nav, a, &leg, now, out);
+                return LegStatus::Running;
+            }
+            LegPhase::Moving | LegPhase::Idle => {}
+        }
+        if self.riding() {
+            self.tick_riding(a, &leg, now, out);
+        } else {
+            self.tick_moving(nav, a, &leg, now, out);
+        }
+        if self.phase == LegPhase::Arrived {
+            LegStatus::Arrived
+        } else {
+            LegStatus::Running
+        }
+    }
+
+    fn seat_timeout(&self) -> u32 {
+        let wait = match self.current_leg().map(|l| l.exit) {
+            Some(LegTransition::Board { wait_s, .. }) => wait_s.max(0.0),
+            _ => 0.0,
+        };
+        self.tuning.seat_timeout_ticks + (wait * self.tuning.tick_hz as f32) as u32
+    }
+
+    fn riding(&self) -> bool {
+        self.current_leg()
+            .is_some_and(|l| l.mode.in_vehicle() && l.role != Some(SeatRole::Driver))
+    }
+
+    fn arrive_radius(&self, leg: &NavLeg) -> f32 {
+        match leg.mode {
+            LegMode::Ground => self.tuning.vehicle_arrive_m[0],
+            LegMode::Boat => self.tuning.vehicle_arrive_m[1],
+            LegMode::Heli => self.tuning.vehicle_arrive_m[2],
+            LegMode::Plane => self.tuning.vehicle_arrive_m[3],
+            LegMode::Foot | LegMode::Swim | LegMode::Parachute => self.tuning.foot_arrive_m,
+        }
+    }
+
+    fn leg_speed(&self, leg: &NavLeg) -> f32 {
+        match leg.mode {
+            LegMode::Foot => self.tuning.foot_speed,
+            LegMode::Swim => self.tuning.swim_speed,
+            LegMode::Parachute => self.tuning.glide_speed,
+            _ => {
+                let mut len = 0.0f32;
+                let mut prev = leg.start;
+                for w in &leg.points {
+                    len += prev.distance(w.pos);
+                    prev = w.pos;
+                }
+                let t = (leg.eta_s - leg.t_start_s).max(1.0);
+                (len / t).clamp(3.0, 80.0)
+            }
+        }
+    }
+
+    fn tick_moving(
+        &mut self,
+        nav: &mut dyn NavWorld,
+        a: &LegAgent,
+        leg: &NavLeg,
+        now: Tick,
+        out: &mut AgentIntents,
+    ) {
+        let n = leg.points.len();
+        if n == 0 {
+            self.finish_leg(nav, a, leg, now, out);
+            return;
+        }
+        let radius = self.arrive_radius(leg);
+        let flying = matches!(leg.mode, LegMode::Heli | LegMode::Plane);
+        // Advance past reached waypoints.
+        while self.wp < n {
+            let w = leg.points[self.wp];
+            let prev_action = leg.points[self.wp - 1].action;
+            let reached = if prev_action != WaypointAction::None || flying {
+                a.pos.distance(w.pos) <= radius.max(0.6)
+            } else {
+                plan_dist(a.pos, w.pos) <= radius && (a.pos.z - w.pos.z).abs() < 2.5
+            };
+            if !reached {
+                break;
+            }
+            self.wp += 1;
+            self.best_dist = f32::MAX;
+            self.best_at = now;
+        }
+        if self.wp >= n || (self.wp == n - 1 && self.at_leg_end(a, leg)) {
+            self.finish_leg(nav, a, leg, now, out);
+            return;
+        }
+        // Vehicle windows that stop short of the leg's end are refined again near their end.
+        if leg.mode.in_vehicle()
+            && self.wp + 2 >= n
+            && plan_dist(leg.points[n - 1].pos, leg.end) > radius
+            && let Some(p) = self.plan.as_ref()
+            && let Some(fresh) = nav.refine_leg(p.id, self.leg, Some(a.pos))
+            && let Some(p) = self.plan.as_mut()
+            && let Some(slot) = p.legs.get_mut(self.leg)
+        {
+            *slot = fresh;
+            self.wp = 1;
+        }
+        let leg = self.current_leg().cloned().unwrap_or_else(|| leg.clone());
+        let Some(target) = leg.points.get(self.wp).copied() else {
+            return;
+        };
+        let prev = leg.points[self.wp - 1];
+        let d = target.pos - a.pos;
+        let traversal = prev.action != WaypointAction::None;
+        let dir = if traversal || flying || leg.mode == LegMode::Parachute {
+            d
+        } else {
+            Vec3::new(d.x, d.y, 0.0)
+        };
+        let dist = d.length();
+        if dist + 0.5 < self.best_dist {
+            self.best_dist = dist;
+            self.best_at = now;
+        }
+        let mut speed = self.leg_speed(&leg);
+        if self.wp == leg.points.len() - 1 && leg.mode.in_vehicle() {
+            // Brake into the leg's end.
+            speed = speed.min(1.0 + 0.5 * dist);
+        }
+        out.locomotion.move_dir = dir.normalize_or_zero();
+        out.locomotion.desired_speed = speed;
+        match prev.action {
+            WaypointAction::JumpUp => out.locomotion.jump = true,
+            WaypointAction::Door { .. } => out.engagement.interact = true,
+            _ => {}
+        }
+        if leg.mode == LegMode::Parachute {
+            out.locomotion.deploy_chute = true;
+        }
+        if leg.mode.in_vehicle() {
+            vehicle_axes(
+                &mut out.vehicle_controls,
+                out.locomotion.move_dir,
+                a.yaw,
+                leg.mode,
+            );
+        }
+    }
+
+    fn at_leg_end(&self, a: &LegAgent, leg: &NavLeg) -> bool {
+        let r = self.arrive_radius(leg);
+        match leg.mode {
+            LegMode::Heli | LegMode::Plane => {
+                if matches!(leg.exit, LegTransition::Parachute { .. }) {
+                    plan_dist(a.pos, leg.end) <= r
+                } else {
+                    a.pos.distance(leg.end) <= r
+                }
+            }
+            LegMode::Parachute => a.pos.z <= leg.end.z + 1.0 && plan_dist(a.pos, leg.end) <= 25.0,
+            _ => plan_dist(a.pos, leg.end) <= r.max(1.0) && (a.pos.z - leg.end.z).abs() < 3.0,
+        }
+    }
+
+    fn finish_leg(
+        &mut self,
+        nav: &mut dyn NavWorld,
+        a: &LegAgent,
+        leg: &NavLeg,
+        now: Tick,
+        out: &mut AgentIntents,
+    ) {
+        out.locomotion.move_dir = Vec3::ZERO;
+        out.locomotion.desired_speed = 0.0;
+        match leg.exit {
+            LegTransition::None => {
+                self.phase = LegPhase::Arrived;
+                self.phase_since = now;
+                self.stats.legs_done += 1;
+            }
+            LegTransition::Board { .. } => {
+                self.phase = LegPhase::Boarding;
+                self.phase_since = now;
+                self.tick_boarding(nav, a, leg, now, out);
+            }
+            LegTransition::Dismount { .. }
+            | LegTransition::Beach { .. }
+            | LegTransition::Dock { .. }
+            | LegTransition::Land { .. }
+            | LegTransition::Parachute { .. } => {
+                self.phase = LegPhase::Dismounting;
+                self.phase_since = now;
+                self.tick_dismounting(nav, a, leg, now, out);
+            }
+            LegTransition::TakeOff { .. } | LegTransition::Swim => {
+                self.next_leg(nav, a, now);
+            }
+        }
+    }
+
+    fn tick_boarding(
+        &mut self,
+        nav: &mut dyn NavWorld,
+        a: &LegAgent,
+        leg: &NavLeg,
+        now: Tick,
+        out: &mut AgentIntents,
+    ) {
+        let LegTransition::Board {
+            vehicle,
+            seat,
+            wait_s,
+            ..
+        } = leg.exit
+        else {
+            return;
+        };
+        out.locomotion.move_dir = Vec3::ZERO;
+        out.locomotion.desired_speed = 0.0;
+        if a.in_vehicle {
+            self.seated = Some((vehicle, seat));
+            self.stats.mounts += 1;
+            self.next_leg(nav, a, now);
+            return;
+        }
+        let waited = (now.0 - self.phase_since.0) as f32 / self.tuning.tick_hz.max(1) as f32;
+        let must_wait = self
+            .plan
+            .as_ref()
+            .and_then(|p| p.legs.get(self.leg + 1))
+            .is_some_and(|l| l.role != Some(SeatRole::Driver));
+        if !must_wait || waited >= wait_s.min(1.0) || wait_s <= 0.0 {
+            out.seat_command = SeatCommand::Mount {
+                vehicle_entity: vehicle,
+                preferred_seat: seat,
+            };
+        }
+    }
+
+    fn tick_dismounting(
+        &mut self,
+        nav: &mut dyn NavWorld,
+        a: &LegAgent,
+        leg: &NavLeg,
+        now: Tick,
+        out: &mut AgentIntents,
+    ) {
+        out.locomotion.move_dir = Vec3::ZERO;
+        out.locomotion.desired_speed = 0.0;
+        if !a.in_vehicle {
+            self.seated = None;
+            self.stats.dismounts += 1;
+            self.next_leg(nav, a, now);
+            return;
+        }
+        let jump = matches!(leg.exit, LegTransition::Parachute { .. });
+        if leg.role == Some(SeatRole::Driver) {
+            out.vehicle_controls.brake = 1.0;
+        }
+        let slow = plan_dist(a.vel, Vec3::ZERO) < 1.5;
+        if jump || slow || leg.role != Some(SeatRole::Driver) {
+            out.seat_command = SeatCommand::Dismount;
+            if jump {
+                out.locomotion.deploy_chute = true;
+                self.falling = true;
+            }
+        }
+    }
+
+    fn tick_riding(&mut self, a: &LegAgent, leg: &NavLeg, now: Tick, out: &mut AgentIntents) {
+        out.locomotion.move_dir = Vec3::ZERO;
+        out.locomotion.desired_speed = 0.0;
+        self.ride_moved = self.ride_moved.max(plan_dist(a.pos, self.ride_board_pos));
+        let still = a.vel.length() < 0.8;
+        self.stopped_since = match (still, self.stopped_since) {
+            (true, None) => Some(now),
+            (true, s) => s,
+            (false, _) => None,
+        };
+        let jump = matches!(leg.exit, LegTransition::Parachute { .. });
+        let near_end = plan_dist(a.pos, leg.end) <= if jump { 40.0 } else { 25.0 };
+        let landed_elsewhere = self.ride_moved > 30.0
+            && self
+                .stopped_since
+                .is_some_and(|s| now.0 >= s.0 + 3 * u64::from(self.tuning.tick_hz));
+        if (near_end && (still || jump)) || landed_elsewhere {
+            self.phase = LegPhase::Dismounting;
+            self.phase_since = now;
+            out.seat_command = SeatCommand::Dismount;
+            if jump {
+                out.locomotion.deploy_chute = true;
+                self.falling = true;
+            }
+        }
+    }
+
+    /// The agent landed from a fall (the host reports it on the ground): parachute legs end.
+    pub fn landed(&mut self) {
+        self.falling = false;
+    }
+}
+
+/// Throttle / steer / pitch / roll / yaw / collective from a desired direction in the vehicle's frame
+/// (the same mapping `TacticalAgentManager` uses for vehicle-domain agents).
+pub fn vehicle_axes(axes: &mut VehicleControlAxes, dir: Vec3, yaw: f32, mode: LegMode) {
+    let fwd = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+    let right = Vec3::new(yaw.sin(), -yaw.cos(), 0.0);
+    if dir.length_sq() <= 1e-6 {
+        axes.brake = 1.0;
+        return;
+    }
+    axes.throttle = dir.dot(fwd).clamp(-1.0, 1.0);
+    axes.steer = dir.dot(right).clamp(-1.0, 1.0);
+    axes.yaw_rate = axes.steer;
+    if matches!(mode, LegMode::Heli | LegMode::Plane) {
+        axes.collective = dir.z.clamp(-1.0, 1.0);
+        axes.pitch = (dir.dot(fwd) * 0.5).clamp(-1.0, 1.0);
+        axes.roll = (dir.dot(right) * 0.5).clamp(-1.0, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nemesis_nav::{BackendWorld, NoOverlay, WaypointFlags, WaypointGraph, WaypointId};
+
+    fn world() -> BackendWorld<WaypointGraph> {
+        let mut g = WaypointGraph::new();
+        g.add_node(WaypointId(0), Vec3::new(0.0, 0.0, 0.0), WaypointFlags::NONE);
+        g.add_node(
+            WaypointId(1),
+            Vec3::new(10.0, 0.0, 0.0),
+            WaypointFlags::NONE,
+        );
+        g.connect_bidirectional(WaypointId(0), WaypointId(1), 1.0, WaypointFlags::NONE);
+        BackendWorld::new(g)
+    }
+
+    #[test]
+    fn walks_a_single_leg_to_the_goal() {
+        let mut nav = world();
+        let mut ex = LegExecutor::default();
+        let mut a = LegAgent {
+            agent: AgentId::new(0, 0),
+            entity: EntityId::new(0, 0),
+            faction: FactionId(1),
+            pos: Vec3::new(0.0, 0.0, 0.0),
+            vel: Vec3::ZERO,
+            yaw: 0.0,
+            in_vehicle: false,
+            profile: NavAgentProfile::default(),
+        };
+        let goal = Vec3::new(10.0, 0.0, 0.0);
+        let mut arrived = None;
+        for t in 1..200u64 {
+            let mut out = AgentIntents::default();
+            let s = ex.tick(&mut nav, &a, Some(goal), Tick(t), &NoOverlay, &mut out);
+            if s == LegStatus::Arrived {
+                arrived = Some(t);
+                break;
+            }
+            let step = out
+                .locomotion
+                .move_dir
+                .normalize_or_zero()
+                .scale(out.locomotion.desired_speed / 30.0);
+            a.pos = a.pos + step;
+        }
+        assert!(arrived.is_some_and(|t| t < 80), "arrived at {arrived:?}");
+        assert_eq!(ex.stats.plans, 1);
+        assert!(a.pos.distance(goal) < 1.0);
+    }
+}

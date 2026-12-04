@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use nemesis_core::{AgentController, AgentRecord, DeterministicRng, SpatialProxy, WorldView};
 use nemesis_nav::{
-    NavBackend, NavGrid2D, NavMesh, PathFollower, blend_steering, compute_separation,
+    LegMode, NavAgentProfile, NavBackend, NavEvent, NavGrid2D, NavLeg, NavMesh, NavPerch,
+    NavVehicleState, NavWorld, PathFollower, PerchRole, blend_steering, compute_separation,
 };
 use nemesis_proto::{
     Aabb, AgentCommand, AgentId, CommandNodeId, EntityStateFlags, FactionId, HighLevelIntent,
@@ -20,8 +21,14 @@ use crate::domains::{
 };
 use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
+use crate::legs::{LegAgent, LegExecutor, LegPhase, LegStats};
 use crate::motor::{AgentPerformanceProfile, Aimer, SkillProfile, SkillTier, WeaponTracker};
 use crate::perception::{BeliefState, ContactSource, SensorConfig};
+use crate::perch::{PerchBoard, PerchState, PerchTuning, RelocateReason, seed_perch_memory};
+use crate::spread::{
+    ApproachSlot, CrowdingMap, LaneChoice, NavTuning, ObjectiveSlots, TacticalOverlay, ThreatZone,
+    assign_lane,
+};
 use crate::squad::{CoverQuery, CoverReservationTable, SquadPolicy};
 use crate::strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective};
 use crate::telemetry::{AgentTraceEvent, DebugDrawBuffer, TelemetryLog, TelemetryMask};
@@ -91,6 +98,10 @@ struct PerAgentState {
     weapon: WeaponTracker,
     active_goal: Option<Vec3>,
     objective: Option<Vec3>,
+    legs: LegExecutor,
+    perch: PerchState,
+    lane: Option<(ApproachSlot, u32)>,
+    jitter_seed: u64,
 }
 
 impl PerAgentState {
@@ -103,8 +114,29 @@ impl PerAgentState {
             weapon: WeaponTracker::default(),
             active_goal: None,
             objective,
+            legs: LegExecutor::default(),
+            perch: PerchState::default(),
+            lane: None,
+            jitter_seed: 0,
         }
     }
+}
+
+/// An agent's navigation state when a `NavWorld` is attached (tests, telemetry, the decision layers that build
+/// on it: vehicle choice, fire support).
+#[derive(Clone, Debug)]
+pub struct NavAgentStatus {
+    pub phase: LegPhase,
+    pub leg_index: usize,
+    /// Modes of the current plan's legs.
+    pub legs: Vec<LegMode>,
+    pub current_leg: Option<NavLeg>,
+    pub stats: LegStats,
+    pub perch: Option<NavPerch>,
+    pub perch_holding: bool,
+    pub perch_relocations: u32,
+    pub perch_last_reason: Option<RelocateReason>,
+    pub lane: Option<(ApproachSlot, u32)>,
 }
 
 /// First-party autonomous tactical controller combining perception, `NavGrid2D`,
@@ -119,6 +151,18 @@ pub struct TacticalAgentManager {
     sensor: SensorConfig,
     nav_grid: Option<NavGrid2D>,
     nav_mesh: Option<NavMesh>,
+    /// A multi-domain navigation world; when attached, movement runs through it (multimodal legs, lanes,
+    /// perches, crowding) instead of the grid / mesh path follower.
+    nav_world: Option<Box<dyn NavWorld>>,
+    nav_profiles: BTreeMap<u32, NavAgentProfile>,
+    nav_tuning: NavTuning,
+    perch_roles: BTreeMap<u32, PerchRole>,
+    perch_tuning: PerchTuning,
+    perch_board: PerchBoard,
+    perch_seeded: Vec<FactionId>,
+    objective_slots: ObjectiveSlots,
+    crowding: BTreeMap<FactionId, CrowdingMap>,
+    lane_cache: BTreeMap<(u64, (i32, i32)), Option<LaneChoice>>,
     last_obstacle_count: usize,
     agents: BTreeMap<AgentId, PerAgentState>,
     default_objectives: BTreeMap<u32, Vec3>,
@@ -162,6 +206,16 @@ impl TacticalAgentManager {
             sensor,
             nav_grid: None,
             nav_mesh: None,
+            nav_world: None,
+            nav_profiles: BTreeMap::new(),
+            nav_tuning: NavTuning::default(),
+            perch_roles: BTreeMap::new(),
+            perch_tuning: PerchTuning::default(),
+            perch_board: PerchBoard::default(),
+            perch_seeded: Vec::new(),
+            objective_slots: ObjectiveSlots::new(10.0),
+            crowding: BTreeMap::new(),
+            lane_cache: BTreeMap::new(),
             last_obstacle_count: usize::MAX,
             agents: BTreeMap::new(),
             default_objectives: BTreeMap::new(),
@@ -205,6 +259,77 @@ impl TacticalAgentManager {
     /// Attaches or replaces an optional 3D `NavMesh` backend (used in preference to `NavGrid2D`).
     pub fn set_navmesh(&mut self, mesh: NavMesh) {
         self.nav_mesh = Some(mesh);
+    }
+
+    /// Attaches a multi-domain `NavWorld` (any backend: `nemesis_nav::BackendWorld` over a grid, waypoint
+    /// graph or mesh, or a navigation library's adapter). Movement then runs through it: multimodal plans walked
+    /// leg by leg (`LegExecutor`), seats reserved, lanes dealt per squad, crowding and threats priced, perches
+    /// used by agents with a perch role. Navigation events (`WorldEvent::Nav`) reach it every tick.
+    pub fn set_nav_world(&mut self, world: Box<dyn NavWorld>) {
+        self.nav_world = Some(world);
+        self.lane_cache.clear();
+    }
+
+    /// Detaches the `NavWorld` (agents fall back to the grid / mesh follower).
+    pub fn take_nav_world(&mut self) -> Option<Box<dyn NavWorld>> {
+        self.lane_cache.clear();
+        self.nav_world.take()
+    }
+
+    #[inline]
+    pub fn nav_world(&self) -> Option<&dyn NavWorld> {
+        self.nav_world.as_deref()
+    }
+
+    #[inline]
+    pub fn nav_world_mut(&mut self) -> Option<&mut (dyn NavWorld + 'static)> {
+        self.nav_world.as_deref_mut()
+    }
+
+    /// What an agent may use when it plans (drive, pilot, modes); default: everything.
+    pub fn set_nav_profile(&mut self, agent_index: u32, profile: NavAgentProfile) {
+        self.nav_profiles.insert(agent_index, profile);
+    }
+
+    /// Overlay weights (threat costs per mode, crowding, lanes, jitter).
+    pub fn set_nav_tuning(&mut self, tuning: NavTuning) {
+        self.nav_tuning = tuning;
+    }
+
+    /// Gives an agent a perch role (sniper, machine-gun overwatch, anti-tank ambush): with a `NavWorld` that
+    /// has perches it reserves, reaches and holds one instead of walking onto the objective.
+    pub fn set_perch_role(&mut self, agent_index: u32, role: PerchRole) {
+        self.perch_roles.insert(agent_index, role);
+    }
+
+    pub fn set_perch_tuning(&mut self, tuning: PerchTuning) {
+        self.perch_tuning = tuning;
+    }
+
+    #[inline]
+    pub fn perch_board(&self) -> &PerchBoard {
+        &self.perch_board
+    }
+
+    /// An agent's navigation state (with a `NavWorld` attached).
+    pub fn nav_status(&self, agent_id: AgentId) -> Option<NavAgentStatus> {
+        let st = self.agents.get(&agent_id)?;
+        Some(NavAgentStatus {
+            phase: st.legs.phase(),
+            leg_index: st.legs.leg_index(),
+            legs: st
+                .legs
+                .plan()
+                .map(|p| p.legs.iter().map(|l| l.mode).collect())
+                .unwrap_or_default(),
+            current_leg: st.legs.current_leg().cloned(),
+            stats: st.legs.stats,
+            perch: st.perch.perch,
+            perch_holding: st.perch.holding(),
+            perch_relocations: st.perch.relocations,
+            perch_last_reason: st.perch.last_reason,
+            lane: st.lane,
+        })
     }
 
     /// Returns a mutable reference to the optional 3D `NavMesh`, creating an empty one if needed.
@@ -395,6 +520,67 @@ impl TacticalAgentManager {
         }
         self.last_command_tick = Some(world.tick);
         self.debug_draw.clear();
+
+        // Navigation world: recorded nav events, then this tick's vehicle poses.
+        if let Some(nw) = self.nav_world.as_deref_mut() {
+            for ev in world.events {
+                if let nemesis_proto::WorldEvent::Nav(rec) = ev
+                    && let Some(nev) = NavEvent::from_record(rec)
+                {
+                    let _ = nw.apply_event(&nev);
+                }
+            }
+            let mut vehicles = Vec::new();
+            for (id, tf) in world.components.transforms.sorted_entries() {
+                let domain = world
+                    .components
+                    .domains
+                    .get(id)
+                    .copied()
+                    .unwrap_or(LocomotionDomain::Foot);
+                if matches!(
+                    domain,
+                    LocomotionDomain::Foot | LocomotionDomain::Stationary
+                ) {
+                    continue;
+                }
+                let alive = world
+                    .components
+                    .flags
+                    .get(id)
+                    .is_some_and(|f| f.contains(EntityStateFlags::ALIVE))
+                    && world
+                        .components
+                        .health
+                        .get(id)
+                        .is_none_or(|h| h.current > 0.0);
+                vehicles.push(NavVehicleState {
+                    entity: id,
+                    faction: world
+                        .components
+                        .factions
+                        .get(id)
+                        .copied()
+                        .unwrap_or(FactionId(0)),
+                    domain,
+                    position: tf.position,
+                    yaw_rad: tf.yaw_rad,
+                    velocity: world
+                        .components
+                        .velocities
+                        .get(id)
+                        .copied()
+                        .unwrap_or(Vec3::ZERO),
+                    alive,
+                });
+            }
+            nw.observe(world.tick, &vehicles);
+            if world.tick.0.is_multiple_of(300) {
+                for map in self.crowding.values_mut() {
+                    map.prune(world.tick, 0.02);
+                }
+            }
+        }
 
         // Online kill-zone learning & zone control tracking.
         for ev in world.events {
@@ -834,6 +1020,22 @@ impl AgentController for TacticalAgentManager {
                 _ => {}
             }
         }
+        // Perch bookkeeping (NavWorld mode): hits dealt from the perch, and being hit while holding it.
+        if self.nav_world.is_some() && st.perch.perch.is_some() {
+            for ev in world.events {
+                if let nemesis_proto::WorldEvent::DamageTaken {
+                    victim, attacker, ..
+                } = *ev
+                {
+                    if victim == agent.entity_id && st.perch.holding() {
+                        st.perch.compromised = true;
+                    }
+                    if attacker == Some(agent.entity_id) && st.perch.holding() {
+                        st.perch.hits_dealt += 1;
+                    }
+                }
+            }
+        }
 
         // 1. Update non-omniscient BeliefState from local sensors + squad radio reports.
         st.belief
@@ -917,7 +1119,7 @@ impl AgentController for TacticalAgentManager {
             return intents.into_command(agent.agent_id, agent.entity_id);
         }
 
-        if domain == LocomotionDomain::Foot {
+        if domain == LocomotionDomain::Foot && self.nav_world.is_none() {
             let mut chute_intents = AgentIntents::default();
             if evaluate_parachute_drop(
                 my_pos,
@@ -1133,32 +1335,257 @@ impl AgentController for TacticalAgentManager {
             }
         };
 
-        let move_task: TaskNode<TaskExecCtx<'_>> = TaskNode::Sequence(vec![
-            TaskNode::Action {
-                name: "PlanIfNeeded",
-                step: task_plan_if_needed,
-            },
-            TaskNode::Action {
-                name: "FollowPath",
-                step: task_follow_path,
-            },
-        ]);
+        let my_flags = world
+            .components
+            .flags
+            .get(agent.entity_id)
+            .copied()
+            .unwrap_or(EntityStateFlags::NONE);
+        let in_vehicle = my_flags.contains(EntityStateFlags::IN_VEHICLE);
+        let mut nav_hold = false;
+        if self.nav_world.is_some() {
+            // Movement through the NavWorld: perch, lane, overlay, then the leg executor.
+            let mut nav_goal = target_goal;
+            let routine = support_goal.is_none()
+                && matches!(
+                    chosen_intent,
+                    TacticalIntent::MoveToObjective
+                        | TacticalIntent::EngageThreat
+                        | TacticalIntent::ExecuteOrder
+                );
+            let perch_role = self.perch_roles.get(&agent.agent_id.index()).copied();
+            if let (Some(role), Some(nw)) = (perch_role, self.nav_world.as_deref())
+                && nw.capabilities().perches
+                && !in_vehicle
+                && routine
+            {
+                if !self.perch_seeded.contains(&my_faction) {
+                    self.perch_seeded.push(my_faction);
+                    let bounds = self.bounds;
+                    let cell = (self.cell_size * 2.0).max(2.0);
+                    let mem = self
+                        .tactical_memories
+                        .entry(my_faction)
+                        .or_insert_with(|| TacticalMemory::new(bounds, cell));
+                    let _ = seed_perch_memory(nw, mem, my_faction);
+                }
+                let tuning = self.perch_tuning;
+                if let Some(p) = st.perch.perch {
+                    let occupied = world
+                        .components
+                        .transforms
+                        .sorted_entries()
+                        .into_iter()
+                        .any(|(id, tf)| {
+                            id != agent.entity_id
+                                && tf.position.distance(p.pos) <= tuning.occupied_radius
+                                && world
+                                    .components
+                                    .flags
+                                    .get(id)
+                                    .is_some_and(|f| f.contains(EntityStateFlags::ALIVE))
+                                && (world.components.factions.get(id).copied() == Some(my_faction)
+                                    || st.belief.contacts().any(|c| c.entity_id == id))
+                        });
+                    let held_too_long = tuning.max_hold_ticks > 0
+                        && st
+                            .perch
+                            .arrived_at
+                            .is_some_and(|t| world.tick.0 >= t.0 + tuning.max_hold_ticks);
+                    let reason = if !nw.perch_valid(p.id) {
+                        Some(RelocateReason::Destroyed)
+                    } else if st.perch.compromised {
+                        Some(RelocateReason::Compromised)
+                    } else if tuning.relocate_after_hits > 0
+                        && st.perch.hits_dealt >= tuning.relocate_after_hits
+                    {
+                        Some(RelocateReason::HitsDealt)
+                    } else if occupied {
+                        Some(RelocateReason::Occupied)
+                    } else if held_too_long {
+                        Some(RelocateReason::HeldTooLong)
+                    } else {
+                        None
+                    };
+                    if let Some(r) = reason {
+                        st.perch.relocate(
+                            &mut self.perch_board,
+                            agent.agent_id,
+                            r,
+                            world.tick,
+                            &tuning,
+                        );
+                    }
+                }
+                let front: Vec<Vec3> = st.objective.into_iter().collect();
+                if let Some(p) = st.perch.choose(
+                    nw,
+                    &mut self.perch_board,
+                    self.tactical_memories.get(&my_faction),
+                    agent.agent_id,
+                    my_faction,
+                    role,
+                    my_pos,
+                    &front,
+                    world.tick,
+                    &tuning,
+                ) {
+                    let flat = Vec3::new(p.pos.x - my_pos.x, p.pos.y - my_pos.y, 0.0).length();
+                    if flat <= tuning.hold_radius && (p.pos.z - my_pos.z).abs() < 2.0 {
+                        if st.perch.arrived_at.is_none() {
+                            st.perch.arrived_at = Some(world.tick);
+                        }
+                        nav_hold = true;
+                        nav_goal = None;
+                    } else {
+                        nav_goal = Some(p.pos);
+                    }
+                }
+            }
+            // Lanes: squads heading for a distant objective are dealt approach slots and lanes.
+            let owner = parent_squad_id.map_or(
+                (1u64 << 63) | agent.agent_id.to_raw(),
+                nemesis_proto::CommandNodeId::to_raw,
+            );
+            let mut lane_pts: Option<Vec<Vec3>> = None;
+            if let (Some(goal), Some(nw)) = (nav_goal, self.nav_world.as_deref())
+                && st.perch.perch.is_none()
+                && !in_vehicle
+                && routine
+                && nw.capabilities().lanes
+                && Vec3::new(goal.x - my_pos.x, goal.y - my_pos.y, 0.0).length() > 40.0
+            {
+                let key = (
+                    owner,
+                    (
+                        (goal.x / 10.0).floor() as i32,
+                        (goal.y / 10.0).floor() as i32,
+                    ),
+                );
+                let slots = &mut self.objective_slots;
+                let choice = self
+                    .lane_cache
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let (slot, deal) = slots.slot_for(owner, goal);
+                        let mut lanes = Vec::new();
+                        nw.lanes(my_pos, goal, LegMode::Foot, &mut lanes);
+                        assign_lane(slot, deal, &lanes, my_pos, goal)
+                    })
+                    .clone();
+                if let Some(c) = choice {
+                    let (slot, _) = self.objective_slots.slot_for(owner, goal);
+                    st.lane = Some((slot, c.lane_id));
+                    nav_goal = Some(c.goal);
+                    lane_pts = Some(c.points);
+                }
+            }
+            if st.jitter_seed == 0 {
+                st.jitter_seed = rng.next_u64() | 1;
+            }
+            let threats: Vec<ThreatZone> = st
+                .belief
+                .contacts()
+                .filter(|c| c.faction != Some(my_faction))
+                .map(|c| ThreatZone {
+                    pos: c.last_known_pos,
+                    weight: (c.confidence * c.threat_score.max(0.25)).clamp(0.0, 1.0),
+                })
+                .collect();
+            let profile = self
+                .nav_profiles
+                .get(&agent.agent_id.index())
+                .copied()
+                .unwrap_or_default();
+            let leg_agent = LegAgent {
+                agent: agent.agent_id,
+                entity: agent.entity_id,
+                faction: my_faction,
+                pos: my_pos,
+                vel: my_vel,
+                yaw: my_tf.yaw_rad,
+                in_vehicle,
+                profile,
+            };
+            st.legs.tuning.foot_speed = f32::max(desired_speed, 1.0);
+            let plans_before = st.legs.stats.plans;
+            if let Some(nw) = self.nav_world.as_deref_mut() {
+                let overlay = TacticalOverlay {
+                    tuning: &self.nav_tuning,
+                    now: world.tick,
+                    lane: lane_pts.as_deref(),
+                    crowd: self.crowding.get(&my_faction).map(|m| (m, Some(owner))),
+                    threats: &threats,
+                    memory: self.tactical_memories.get(&my_faction),
+                    jitter_seed: st.jitter_seed,
+                };
+                let _ = st
+                    .legs
+                    .tick(nw, &leg_agent, nav_goal, world.tick, &overlay, &mut intents);
+            }
+            // Stamp the new plan's foot route for the next squads' crowding cost.
+            if st.legs.stats.plans != plans_before
+                && let Some(plan) = st.legs.plan()
+            {
+                let tuning = self.nav_tuning;
+                let map = self.crowding.entry(my_faction).or_insert_with(|| {
+                    CrowdingMap::new(tuning.crowd_cell_m, tuning.crowd_half_life_ticks)
+                });
+                for leg in plan.legs.iter().filter(|l| l.mode == LegMode::Foot) {
+                    let pts: Vec<Vec3> = leg.points.iter().map(|w| w.pos).collect();
+                    map.stamp_route(owner, &pts, 1.0, world.tick);
+                }
+            }
+            if nav_hold {
+                intents.locomotion.move_dir = Vec3::ZERO;
+                intents.locomotion.desired_speed = 0.0;
+                intents.locomotion.crouch = true;
+                if primary.is_none()
+                    && let Some(obj) = st.objective
+                {
+                    let look = Vec3::new(obj.x - my_pos.x, obj.y - my_pos.y, 0.0);
+                    if look.length_sq() > 1e-6 {
+                        intents.aim.aim_dir = st.aimer.look_toward(look, world.dt_seconds);
+                    }
+                }
+            }
+        } else {
+            let move_task: TaskNode<TaskExecCtx<'_>> = TaskNode::Sequence(vec![
+                TaskNode::Action {
+                    name: "PlanIfNeeded",
+                    step: task_plan_if_needed,
+                },
+                TaskNode::Action {
+                    name: "FollowPath",
+                    step: task_follow_path,
+                },
+            ]);
 
-        let mut ctx = TaskExecCtx {
-            my_pos,
-            domain,
-            target_goal,
-            desired_speed,
-            crouch,
-            force_replan: is_budgeted_replan && target_goal.is_some(),
-            follower: &mut st.follower,
-            active_goal: &mut st.active_goal,
-            nav,
-            nav_mesh: self.nav_mesh.as_ref(),
-            memory: self.tactical_memories.get(&my_faction),
-            intents: &mut intents,
-        };
-        let _ = move_task.tick(&mut ctx);
+            let mut ctx = TaskExecCtx {
+                my_pos,
+                domain,
+                target_goal,
+                desired_speed,
+                crouch,
+                force_replan: is_budgeted_replan && target_goal.is_some(),
+                follower: &mut st.follower,
+                active_goal: &mut st.active_goal,
+                nav,
+                nav_mesh: self.nav_mesh.as_ref(),
+                memory: self.tactical_memories.get(&my_faction),
+                intents: &mut intents,
+            };
+            let _ = move_task.tick(&mut ctx);
+        }
+        // With a NavWorld, local separation and learned stuck escapes apply only while walking a foot leg.
+        let nav_walking = self.nav_world.is_none()
+            || (!in_vehicle
+                && !nav_hold
+                && st
+                    .legs
+                    .current_leg()
+                    .is_none_or(|l| l.mode == LegMode::Foot)
+                && intents.locomotion.move_dir.z.abs() < 0.3);
 
         // Blend local separation force against nearby friendly agents to prevent clumping.
         let nearby_allies: Vec<Vec3> = world
@@ -1182,7 +1609,7 @@ impl AgentController for TacticalAgentManager {
             })
             .collect();
         let sep = compute_separation(my_pos, &nearby_allies, 2.0);
-        if sep.length_sq() > 1e-6 {
+        if nav_walking && sep.length_sq() > 1e-6 {
             if intents.locomotion.move_dir.length_sq() > 1e-6 {
                 intents.locomotion.move_dir =
                     blend_steering(intents.locomotion.move_dir, sep, 0.35);
@@ -1200,7 +1627,8 @@ impl AgentController for TacticalAgentManager {
 
         // Layer 2 (Stuck Spots & Escapes): if near a known stuck spot or currently stuck,
         // apply learned escape vector + jump hint.
-        if let Some(mem) = self.tactical_memories.get(&my_faction)
+        if nav_walking
+            && let Some(mem) = self.tactical_memories.get(&my_faction)
             && let Some(esc) = mem.query_stuck_escape(my_pos, 1.5)
         {
             intents.locomotion.move_dir = esc.escape_dir;

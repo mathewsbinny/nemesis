@@ -11,7 +11,10 @@ pub struct ProtocolVersion {
 }
 
 /// Current `nemesis-proto` contract version.
-pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 0, minor: 1 };
+///
+/// History: 0.1 initial contract; 0.2 adds `WorldEvent::Nav` (recorded navigation-world events, round CW12).
+/// Readers accept any minor of their major; a 0.1 reader rejects a 0.2 stream only if it carries a `Nav` event.
+pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 0, minor: 2 };
 
 /// Locomotion domain of an entity (supports combined arms without hardcoding unit types).
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Default, Debug)]
@@ -234,6 +237,20 @@ pub enum WorldEvent {
         zone: ZoneId,
         owner: Option<FactionId>,
     },
+    /// A navigation-world change (a destructible part's state, a door, a blocker, a vehicle seat's occupant ...),
+    /// recorded so replays reproduce the navigation world exactly. The payload is opaque to `nemesis-proto`;
+    /// `nemesis-nav` defines the well-known kinds (`nemesis_nav::NavEvent`) and navigation backends define their
+    /// own (kinds `>= 0x8000`).
+    Nav(NavEventRecord),
+}
+
+/// An opaque, recorded navigation-world event: a kind tag and its little-endian payload (protocol 0.2).
+#[derive(Clone, Eq, PartialEq, Hash, Default, Debug)]
+pub struct NavEventRecord {
+    /// Event kind. `0x0000..0x8000`: kinds defined by `nemesis-nav`; `0x8000..`: backend-specific.
+    pub kind: u16,
+    /// Little-endian payload; its layout is defined by the kind.
+    pub payload: Vec<u8>,
 }
 
 /// Deferred host spatial query (fallback when no local spatial proxy is available).
