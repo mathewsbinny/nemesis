@@ -56,6 +56,10 @@ pub struct WorldView<'a> {
 /// In Phase 2, `nemesis-ai` will implement this seam with the unified Utility + Hierarchical Task
 /// decision engine. In Phase 1, tests and headless harnesses can supply deterministic controllers.
 pub trait AgentController {
+    /// Runs once per tick before any agent decides, also on ticks without an active agent, so world-level work
+    /// (such as applying this tick's events) is never skipped when every agent is dead or none has spawned yet.
+    fn begin_tick(&mut self, _world: &WorldView<'_>) {}
+
     fn decide(
         &mut self,
         agent: &AgentRecord,
@@ -197,6 +201,7 @@ impl NemesisRuntime {
             spatial: &self.spatial,
             events: &self.last_events,
         };
+        controller.begin_tick(&world_view);
 
         for record in self.agents.iter_mut() {
             if record.state != AgentLifecycleState::Active {

@@ -111,7 +111,8 @@ impl BeliefState {
                 continue;
             }
             let other_faction = world.components.factions.get(other_id).copied();
-            if other_faction == Some(self_faction) {
+            // Allies and entities of no side (an empty vehicle, a spectator) are not contacts.
+            if !self_faction.hostile_to(other_faction) {
                 continue;
             }
 
@@ -166,7 +167,7 @@ impl BeliefState {
                     if src_id == self_entity {
                         continue;
                     }
-                    if world.components.factions.get(src_id).copied() == Some(self_faction) {
+                    if !self_faction.hostile_to(world.components.factions.get(src_id).copied()) {
                         continue;
                     }
                     let dist = my_pos.distance(position);

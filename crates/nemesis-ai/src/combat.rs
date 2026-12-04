@@ -905,6 +905,13 @@ fn task_follow_path(ctx: &mut TaskExecCtx<'_>) -> TaskStatus {
 }
 
 impl AgentController for TacticalAgentManager {
+    /// The command layer (and with it the navigation world's events) runs even when no agent is active: events
+    /// reported while every bot is dead or before the first spawn (a level's load) reach the nav world.
+    fn begin_tick(&mut self, world: &WorldView<'_>) {
+        self.ensure_nav_grid(world.spatial);
+        self.step_command_layer(world);
+    }
+
     fn decide(
         &mut self,
         agent: &AgentRecord,

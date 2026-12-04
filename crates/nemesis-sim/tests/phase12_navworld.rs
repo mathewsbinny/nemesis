@@ -217,3 +217,25 @@ fn replays_carry_nav_events_and_reproduce_the_run() {
     let mut fresh = manager();
     assert!(verify_replay(&stripped, WorkBudget::default(), &mut fresh).is_err());
 }
+
+#[test]
+fn nav_events_reach_the_world_on_ticks_without_an_active_agent() {
+    // A level reports its destruction state while it loads, before any bot spawns: the event still reaches the
+    // navigation world (the command layer runs once per tick, not once per deciding agent).
+    let mut runtime = NemesisRuntime::new(RuntimeConfig {
+        seed: WorldSeed(1213),
+        ..RuntimeConfig::default()
+    });
+    let mut mgr = manager();
+    let mut input = nemesis_proto::WorldStepInput::empty(Tick(1), 1.0 / 30.0);
+    input.events.push(
+        NavEvent::LinkState {
+            link: 7,
+            open: true,
+        }
+        .to_world_event(),
+    );
+    let out = runtime.step(&input, &mut mgr);
+    assert!(out.commands.is_empty(), "no agent is registered");
+    assert_eq!(mgr.nav_world().map(NavWorld::version), Some(1));
+}

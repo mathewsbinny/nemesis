@@ -249,3 +249,48 @@ fn tactical_1v1_duel_takes_cover_emits_telemetry_and_replays_bit_identically() {
         }
     }
 }
+
+#[test]
+fn empty_vehicle_of_no_faction_is_not_a_threat() {
+    // A parked, empty vehicle has no side (`FactionId::NONE`): the agent walks past it to its objective instead of
+    // stopping to engage it (round BOT-MOVE1: the live bots stood still facing parked vehicles).
+    let bounds = Aabb::new(Vec3::new(-20.0, -20.0, 0.0), Vec3::new(20.0, 20.0, 5.0));
+    let mut arena = SimArena::new(bounds, 1.0 / 30.0);
+    let agent_ent = arena.spawn_entity(
+        FactionId(1),
+        LocomotionDomain::Foot,
+        Vec3::new(-12.0, 0.0, 1.0),
+        100.0,
+        true,
+    );
+    let _parked = arena.spawn_entity(
+        FactionId::NONE,
+        LocomotionDomain::Wheeled,
+        Vec3::new(0.0, 4.0, 1.0),
+        100.0,
+        false,
+    );
+    let mut runtime = NemesisRuntime::new(RuntimeConfig {
+        seed: WorldSeed(107),
+        ..RuntimeConfig::default()
+    });
+    let mut manager = TacticalAgentManager::new(
+        bounds,
+        1.0,
+        0.5,
+        1.0,
+        SensorConfig::default(),
+        TelemetryMask::NONE,
+    );
+    let goal = Vec3::new(12.0, 0.0, 1.0);
+    manager.set_objective(0, goal);
+    let res = run_scenario(&mut arena, &mut runtime, &mut manager, 300, false);
+    assert!(res.is_ok());
+    let final_pos = arena
+        .entity(agent_ent)
+        .map_or(Vec3::ZERO, |e| e.transform.position);
+    assert!(
+        final_pos.distance(goal) < 1.5,
+        "agent stopped short of its objective near the empty vehicle; final_pos={final_pos:?}"
+    );
+}
