@@ -101,10 +101,13 @@ pub struct LegTuning {
     pub vehicle_arrive_m: [f32; 4],
     /// Ticks without 0.5 m of progress before a stuck replan.
     pub stuck_ticks: u32,
-    /// A foot leg that ends in boarding is done this close (plan distance) to its end, metres: a seat's entry point
-    /// can sit inside the vehicle's hull (a tank's driver seat enters at the hull's centre), so walking to it within
-    /// `foot_arrive_m` never ends; BFBC2 lets a soldier in from about 4-5 m.
+    /// A foot leg that ends in boarding and stops making progress (`board_stall_ticks`) this close (plan distance)
+    /// to its end, metres, is done: a seat's entry point can sit inside the vehicle's hull (a tank's driver seat
+    /// enters at the hull's centre), so walking to it within `foot_arrive_m` never ends; BFBC2 lets a soldier in
+    /// from about 4-5 m. A walker that still closes in walks on to `foot_arrive_m` as before.
     pub board_arrive_m: f32,
+    /// Ticks without 0.5 m of progress inside `board_arrive_m` before the walk to a seat ends there.
+    pub board_stall_ticks: u32,
     /// After a stuck replan on foot, ticks spent side-stepping (with a jump) before following the new plan.
     pub unstick_ticks: u32,
     /// After a failed plan, ticks before the same goal is planned again (a goal off the mesh would otherwise be
@@ -131,6 +134,7 @@ impl Default for LegTuning {
             vehicle_arrive_m: [3.0, 5.0, 8.0, 40.0],
             stuck_ticks: 90,
             board_arrive_m: 3.5,
+            board_stall_ticks: 15,
             unstick_ticks: 20,
             plan_retry_ticks: 30,
             seat_timeout_ticks: 150,
@@ -573,9 +577,10 @@ impl LegExecutor {
             self.best_dist = f32::MAX;
             self.best_at = now;
         }
-        // A walk to a seat ends within the boarding distance even with waypoints left inside the hull.
+        // A walk to a seat that stalls within the boarding distance ends there, even with waypoints left inside
+        // the hull.
         let to_seat = leg.mode == LegMode::Foot && matches!(leg.exit, LegTransition::Board { .. });
-        if self.wp >= n || ((self.wp == n - 1 || to_seat) && self.at_leg_end(a, leg)) {
+        if self.wp >= n || ((self.wp == n - 1 || to_seat) && self.at_leg_end(a, leg, now)) {
             self.finish_leg(nav, a, leg, now, out);
             return;
         }
@@ -636,7 +641,7 @@ impl LegExecutor {
         }
     }
 
-    fn at_leg_end(&self, a: &LegAgent, leg: &NavLeg) -> bool {
+    fn at_leg_end(&self, a: &LegAgent, leg: &NavLeg, now: Tick) -> bool {
         let r = self.arrive_radius(leg);
         match leg.mode {
             LegMode::Heli | LegMode::Plane => {
@@ -648,7 +653,9 @@ impl LegExecutor {
             }
             LegMode::Parachute => a.pos.z <= leg.end.z + 1.0 && plan_dist(a.pos, leg.end) <= 25.0,
             LegMode::Foot if matches!(leg.exit, LegTransition::Board { .. }) => {
-                plan_dist(a.pos, leg.end) <= self.tuning.board_arrive_m
+                let d = plan_dist(a.pos, leg.end);
+                let stalled = now.0 >= self.best_at.0 + u64::from(self.tuning.board_stall_ticks);
+                (d <= r.max(1.0) || (d <= self.tuning.board_arrive_m && stalled))
                     && (a.pos.z - leg.end.z).abs() < 3.0
             }
             _ => plan_dist(a.pos, leg.end) <= r.max(1.0) && (a.pos.z - leg.end.z).abs() < 3.0,
