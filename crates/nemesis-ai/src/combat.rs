@@ -1587,7 +1587,10 @@ impl AgentController for TacticalAgentManager {
                     .is_none_or(|l| l.mode == LegMode::Foot)
                 && intents.locomotion.move_dir.z.abs() < 0.3);
 
-        // Blend local separation force against nearby friendly agents to prevent clumping.
+        // Blend local separation force against nearby friendly agents to prevent clumping. With a NavWorld an agent
+        // only gives way to allies of lower entity index: two allies meeting at a door would otherwise push each other
+        // off it for ever (a one-way yield order never deadlocks).
+        let yield_order = self.nav_world.is_some();
         let nearby_allies: Vec<Vec3> = world
             .components
             .transforms
@@ -1595,6 +1598,7 @@ impl AgentController for TacticalAgentManager {
             .into_iter()
             .filter_map(|(id, tf)| {
                 if id != agent.entity_id
+                    && (!yield_order || id.index() < agent.entity_id.index())
                     && world.components.factions.get(id).copied() == Some(my_faction)
                     && world
                         .components

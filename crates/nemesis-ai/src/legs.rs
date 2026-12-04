@@ -459,6 +459,9 @@ impl LegExecutor {
                     len += prev.distance(w.pos);
                     prev = w.pos;
                 }
+                // A refined vehicle window may stop short of the leg's end: the rest is still to cover in the
+                // leg's planned time.
+                len += prev.distance(leg.end);
                 let t = (leg.eta_s - leg.t_start_s).max(1.0);
                 (len / t).clamp(3.0, 80.0)
             }

@@ -46,6 +46,15 @@ After stepping, Nemesis returns a `WorldStepOutput`:
 - **Debug Draw Primitives** *(Optional)*: Lines, spheres, labels, and path polylines for live in-engine visualization.
 - **Telemetry Stream** *(Optional)*: Structured decision traces and metrics.
 
+### 2.4 Navigation Worlds (`NavWorld`, protocol 0.2)
+Hosts with their own navigation (a navmesh library, an engine's native planner) plug it in as a `nemesis_nav::NavWorld`; `TacticalAgentManager::set_nav_world` takes it as a `Box<dyn NavWorld>`. Without one the manager moves agents exactly as before (`NavBackend` / grid paths).
+- **Required**: `is_traversable` and `find_path` (single domain, priced by a `CostOverlay`). Everything else has a default that reports "unsupported", so a waypoint graph is a valid world (`BackendWorld<B: NavBackend>` wraps any `NavBackend`; `WorldAsBackend` goes the other way).
+- **Multimodal plans**: `plan` returns legs (`NavLeg`: foot, swim, parachute, ground, boat, heli, plane), each with its vehicle, seat and role, points (with ladder / jump / drop / breach / door actions) and the transitions between them (board, dismount, beach, dock, take off, land, parachute, swim). Legs may arrive unrefined (`refine_leg` fills them in when the agent reaches them); `check_plan` says when a plan no longer holds (world changed, vehicle gone or moved, seat taken, reservation lost); seats are reserved through the world (`reserve_seat` / `release_seat`).
+- **Execution**: `nemesis_ai::LegExecutor` walks a plan leg by leg, emitting locomotion, `SeatCommand::Mount` / `Dismount`, vehicle axes, `JUMP`, `INTERACT` and `DEPLOY_CHUTE`, and replans when the world's `version` moves, a check fails, the goal moves or progress stops. The host reports seating through `EntityStateFlags::IN_VEHICLE` and keeps a seated soldier's transform on its vehicle.
+- **Tactics** (optional, by `capabilities`): cover, line of sight, exposure, perches by role (sniper, machine gun, anti-tank) and lanes from a spawn area to an objective. The manager uses them for perch use (`set_perch_role`: one bot per perch, relocation when compromised, occupied, destroyed or after hits; the world's perches seed the faction's learned perches) and for anti-mobbing (approach slots per squad and objective, a lane per slot, a crowding overlay over routes already taken, seeded per-agent jitter; `NavTuning`). With a world, local separation is one-way (an agent gives way only to allies of lower entity index), so two allies cannot hold each other off a door.
+- **Costs**: the manager prices plans with `TacticalOverlay` (threats from each agent's beliefs per mode and radius, learned death zones, crowding, distance from the assigned lane, jitter), in per mille of the time spent at a point. Helicopter legs pay 1000 per threat by default; `set_nav_tuning` changes every weight.
+- **Events**: navigation changes travel in `WorldStepInput::events` as `WorldEvent::Nav(NavEventRecord)` (part states, collapses, doors and links, cylinder blockers, seat occupancy, vehicles gone; kinds 0x8000 and up are the host's own). The manager applies them to its world each tick and passes the vehicles' poses to `observe`, so a replay alone reproduces the navigation world.
+
 ---
 
 ## 3. Supported Integration Topologies
@@ -116,6 +125,7 @@ Not every game engine exposes the same primitives. Nemesis handles asymmetry exp
 - **Protocol Versioning**: `nemesis-proto` uses `(major, minor)` protocol versions.
   - Minor versions may only add optional fields or new enum variants with safe defaults.
   - Major versions indicate breaking wire/ABI changes and are rejected cleanly during handshake.
+  - History: 0.1 the first protocol; 0.2 adds `WorldEvent::Nav` (replay tag 3). Replays recorded with 0.1 still decode.
 - **C ABI Stability**: `nemesis-ffi` exports explicit struct sizes and ABI version checks on creation to prevent silent memory corruption from mismatched headers and binaries.
 
 ---
