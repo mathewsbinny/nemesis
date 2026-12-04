@@ -97,8 +97,8 @@ impl AgentPerformanceProfile {
         // Reaction delay: 14 ticks (~467 ms) at low readiness/skill -> 6 ticks (200 ms) at peak.
         let reaction_f = 14.0 - (0.5 * t + 0.5 * rt) * 8.0;
         let reaction_delay_ticks = (reaction_f.round() as u64).max(HUMAN_MIN_REACTION_TICKS);
-        let max_turn_rate_rad_per_sec =
-            (3.2 + t * (HUMAN_MAX_TURN_RATE_RAD_PER_SEC - 3.2)).min(HUMAN_MAX_TURN_RATE_RAD_PER_SEC);
+        let max_turn_rate_rad_per_sec = (3.2 + t * (HUMAN_MAX_TURN_RATE_RAD_PER_SEC - 3.2))
+            .min(HUMAN_MAX_TURN_RATE_RAD_PER_SEC);
         let aim_spread_rad =
             (0.095 - t * (0.095 - HUMAN_MIN_AIM_SPREAD_RAD)).max(HUMAN_MIN_AIM_SPREAD_RAD);
         let projectile_speed_mps = 115.0 + t * 85.0;
@@ -169,21 +169,21 @@ impl SkillTier {
     pub const fn profile(self) -> SkillProfile {
         match self {
             Self::Recruit => SkillProfile {
-                reaction_delay_ticks: 12,      // 400 ms at 30 Hz
+                reaction_delay_ticks: 12,       // 400 ms at 30 Hz
                 max_turn_rate_rad_per_sec: 3.5, // ~200 deg/s
                 aim_spread_rad: 0.08,
                 projectile_speed_mps: 120.0,
                 fire_cone_cos: 0.94,
             },
             Self::Regular => SkillProfile {
-                reaction_delay_ticks: 9,       // 300 ms at 30 Hz
+                reaction_delay_ticks: 9,        // 300 ms at 30 Hz
                 max_turn_rate_rad_per_sec: 4.8, // ~275 deg/s
                 aim_spread_rad: 0.055,
                 projectile_speed_mps: 150.0,
                 fire_cone_cos: 0.955,
             },
             Self::Veteran => SkillProfile {
-                reaction_delay_ticks: 7,       // 233 ms at 30 Hz
+                reaction_delay_ticks: 7,        // 233 ms at 30 Hz
                 max_turn_rate_rad_per_sec: 5.8, // ~332 deg/s
                 aim_spread_rad: 0.036,
                 projectile_speed_mps: 180.0,
@@ -480,7 +480,10 @@ mod tests {
         assert!(elite_first_shot.is_some());
         assert!(recruit_first_shot.is_some());
         if let (Some(et), Some(rt)) = (elite_first_shot, recruit_first_shot) {
-            assert!(et < rt, "expected Elite ({et}) to acquire faster than Recruit ({rt})");
+            assert!(
+                et < rt,
+                "expected Elite ({et}) to acquire faster than Recruit ({rt})"
+            );
         }
     }
 
@@ -573,7 +576,11 @@ mod tests {
         for agent_id in 0..64u64 {
             let f1 = AgentPerformanceProfile::roll_match_form(seed, 5, agent_id);
             let f2 = AgentPerformanceProfile::roll_match_form(seed, 5, agent_id);
-            assert_eq!(f1.to_bits(), f2.to_bits(), "roll_match_form must be bit-deterministic");
+            assert_eq!(
+                f1.to_bits(),
+                f2.to_bits(),
+                "roll_match_form must be bit-deterministic"
+            );
             assert!(
                 (-MAX_MATCH_FORM_ABS..=MAX_MATCH_FORM_ABS).contains(&f1),
                 "match_form {f1} out of bounds"
@@ -589,7 +596,10 @@ mod tests {
         let min_f = forms.iter().copied().fold(f32::INFINITY, f32::min);
         let max_f = forms.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let near_baseline = forms.iter().filter(|f| f.abs() <= 0.12).count();
-        assert!(min_f < -0.05 && max_f > 0.05, "expected real lobby spread, got [{min_f}, {max_f}]");
+        assert!(
+            min_f < -0.05 && max_f > 0.05,
+            "expected real lobby spread, got [{min_f}, {max_f}]"
+        );
         assert!(
             near_baseline >= 36,
             "expected bell-shaped clustering near baseline, got {near_baseline}/64"

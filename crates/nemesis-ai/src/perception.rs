@@ -230,8 +230,12 @@ impl BeliefState {
         // 4. Refresh threat scores for all retained contacts.
         for rec in self.contacts.values_mut() {
             let dist = my_pos.distance(rec.last_known_pos);
-            rec.threat_score =
-                compute_threat_score(dist, rec.confidence, rec.currently_visible, sensor.vision_range);
+            rec.threat_score = compute_threat_score(
+                dist,
+                rec.confidence,
+                rec.currently_visible,
+                sensor.vision_range,
+            );
         }
     }
 

@@ -215,9 +215,10 @@ impl SimArena {
             );
 
             // Simple movement obstacle rejection.
-            let blocked = self.obstacles.values().any(|(aabb, _, blocks_move)| {
-                *blocks_move && aabb.contains_point(clamped)
-            });
+            let blocked = self
+                .obstacles
+                .values()
+                .any(|(aabb, _, blocks_move)| *blocks_move && aabb.contains_point(clamped));
 
             if !blocked {
                 ent.transform.position = clamped;
@@ -236,7 +237,11 @@ impl SimArena {
                 let fire_dir = if aim.length_sq() > 1e-6 {
                     aim
                 } else {
-                    Vec3::new(ent.transform.yaw_rad.cos(), ent.transform.yaw_rad.sin(), 0.0)
+                    Vec3::new(
+                        ent.transform.yaw_rad.cos(),
+                        ent.transform.yaw_rad.sin(),
+                        0.0,
+                    )
                 };
                 shooters.push((ent.id, ent.faction, ent.transform.position, fire_dir));
             }
@@ -269,11 +274,12 @@ impl SimArena {
                     continue;
                 }
                 // Check sight occlusion against arena obstacles.
-                let occluded = Ray::from_segment(origin, cand.transform.position).is_some_and(|r| {
-                    self.obstacles
-                        .values()
-                        .any(|(aabb, blocks_sight, _)| *blocks_sight && aabb.intersect_ray(r).is_some())
-                });
+                let occluded =
+                    Ray::from_segment(origin, cand.transform.position).is_some_and(|r| {
+                        self.obstacles.values().any(|(aabb, blocks_sight, _)| {
+                            *blocks_sight && aabb.intersect_ray(r).is_some()
+                        })
+                    });
                 if occluded {
                     continue;
                 }

@@ -6,7 +6,9 @@ pub mod math;
 pub mod protocol;
 pub mod replay;
 
-pub use ids::{AgentId, CommandNodeId, EntityId, FactionId, ObstacleId, OrderId, Tick, WorldSeed, ZoneId};
+pub use ids::{
+    AgentId, CommandNodeId, EntityId, FactionId, ObstacleId, OrderId, Tick, WorldSeed, ZoneId,
+};
 pub use math::{Aabb, Ray, RayHit, Transform, Vec3};
 pub use protocol::{
     ActionFlags, AgentCommand, CURRENT_PROTOCOL_VERSION, EntitySpawn, EntityStateFlags,

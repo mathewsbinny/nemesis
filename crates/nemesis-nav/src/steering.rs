@@ -118,6 +118,9 @@ mod tests {
         let a = Vec3::new(0.0, 0.0, 1.0);
         let b = Vec3::new(0.5, 0.0, 1.0);
         let sep = compute_separation(a, &[b], 2.0);
-        assert!(sep.x < -0.9, "expected separation away from +X neighbor; got {sep:?}");
+        assert!(
+            sep.x < -0.9,
+            "expected separation away from +X neighbor; got {sep:?}"
+        );
     }
 }

@@ -21,7 +21,8 @@ pub struct DeterministicRng {
 impl DeterministicRng {
     /// Derives an independent stream from `(seed, domain, entity_or_agent_raw_id)`.
     pub fn from_stream(seed: WorldSeed, domain: RngDomain, id: u64) -> Self {
-        let mut sm = seed.0 ^ (domain as u64).rotate_left(17) ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut sm =
+            seed.0 ^ (domain as u64).rotate_left(17) ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut s = [0u64; 4];
         for slot in &mut s {
             *slot = splitmix64(&mut sm);

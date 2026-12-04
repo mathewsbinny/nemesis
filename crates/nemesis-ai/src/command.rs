@@ -120,8 +120,9 @@ impl SituationPicture {
 
     /// Prunes stale contacts older than `max_age_ticks`.
     pub fn prune(&mut self, current_tick: Tick, max_age_ticks: u64) {
-        self.contacts
-            .retain(|_, rec| current_tick.0.saturating_sub(rec.last_sensed_tick.0) <= max_age_ticks);
+        self.contacts.retain(|_, rec| {
+            current_tick.0.saturating_sub(rec.last_sensed_tick.0) <= max_age_ticks
+        });
     }
 
     /// Returns the highest-threat known contact in this node's picture.
@@ -382,8 +383,7 @@ impl CommandGraph {
         let mut next_leader = None;
         for sub_id in subordinates {
             let sub_alive = status_map.get(&sub_id).is_none_or(|st| st.alive);
-            if sub_alive
-                && let Some(agent_id) = self.nodes.get(&sub_id).and_then(|n| n.bound_agent)
+            if sub_alive && let Some(agent_id) = self.nodes.get(&sub_id).and_then(|n| n.bound_agent)
             {
                 next_leader = Some(agent_id);
                 break;

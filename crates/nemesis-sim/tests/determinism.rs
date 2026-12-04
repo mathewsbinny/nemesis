@@ -236,9 +236,17 @@ fn dynamic_obstacle_destruction_updates_los_on_exact_tick() {
     // Ticks 1..=9 must be occluded; ticks 10..=15 must have clear 0-tick LOS.
     for (tick, clear) in &ctrl.los_sightings {
         if tick.0 < 10 {
-            assert!(!clear, "expected occluded LOS before tick 10 (tick {})", tick.0);
+            assert!(
+                !clear,
+                "expected occluded LOS before tick 10 (tick {})",
+                tick.0
+            );
         } else {
-            assert!(*clear, "expected clear LOS on/after tick 10 (tick {})", tick.0);
+            assert!(
+                *clear,
+                "expected clear LOS on/after tick 10 (tick {})",
+                tick.0
+            );
         }
     }
 }
@@ -246,14 +254,23 @@ fn dynamic_obstacle_destruction_updates_los_on_exact_tick() {
 #[test]
 fn budgeted_scheduler_caps_work_per_tick_at_high_agent_count() {
     let mut arena = SimArena::new(
-        Aabb::new(Vec3::new(-200.0, -200.0, -1.0), Vec3::new(200.0, 200.0, 10.0)),
+        Aabb::new(
+            Vec3::new(-200.0, -200.0, -1.0),
+            Vec3::new(200.0, 200.0, 10.0),
+        ),
         1.0 / 30.0,
     );
     for i in 0..100 {
         let faction = FactionId((i % 2) as u16);
         let x = (i % 10) as f32 * 5.0;
         let y = (i / 10) as f32 * 5.0;
-        arena.spawn_entity(faction, LocomotionDomain::Foot, Vec3::new(x, y, 1.0), 100.0, true);
+        arena.spawn_entity(
+            faction,
+            LocomotionDomain::Foot,
+            Vec3::new(x, y, 1.0),
+            100.0,
+            true,
+        );
     }
 
     let mut runtime = NemesisRuntime::new(RuntimeConfig {

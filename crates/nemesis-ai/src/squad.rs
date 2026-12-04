@@ -226,7 +226,9 @@ impl SquadPolicy {
             for (idx, &(sub_id, _)) in alive_subs.iter().enumerate() {
                 let offset = Vec3::new((idx as f32 - 1.5) * 2.0, 0.0, 0.0);
                 let sub_mission = match unit_order.mission {
-                    MissionType::AssaultObjective(goal) => MissionType::AssaultObjective(goal + offset),
+                    MissionType::AssaultObjective(goal) => {
+                        MissionType::AssaultObjective(goal + offset)
+                    }
                     MissionType::MoveTo(goal) => MissionType::MoveTo(goal + offset),
                     MissionType::HoldPosition(pos) => MissionType::HoldPosition(pos + offset),
                     other => other,

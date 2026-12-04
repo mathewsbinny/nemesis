@@ -4,9 +4,7 @@
 use nemesis_ai::{SensorConfig, SkillTier, TacticalAgentManager, TelemetryMask};
 use nemesis_core::{NemesisRuntime, RuntimeConfig};
 use nemesis_nav::{NavBackend, NavMesh, PolyFlags, PolyId};
-use nemesis_proto::{
-    Aabb, ActionFlags, FactionId, LocomotionDomain, Tick, Vec3, WorldSeed,
-};
+use nemesis_proto::{Aabb, ActionFlags, FactionId, LocomotionDomain, Tick, Vec3, WorldSeed};
 use nemesis_sim::SimArena;
 
 #[test]
@@ -67,7 +65,10 @@ fn recruit_does_not_snap_fire_on_tick_1_and_reloads_when_magazine_empties() {
         first_shot_tick.is_some_and(|t| t >= 12),
         "Recruit should respect reaction delay (>=12 ticks); first_shot_tick={first_shot_tick:?}"
     );
-    assert!(saw_reload, "expected agent to emit ActionFlags::RELOAD after emptying magazine");
+    assert!(
+        saw_reload,
+        "expected agent to emit ActionFlags::RELOAD after emptying magazine"
+    );
 }
 
 #[test]

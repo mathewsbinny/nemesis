@@ -479,7 +479,8 @@ pub unsafe extern "C" fn nemesis_world_create_platoon(
     }
     // SAFETY: Caller guarantees valid non-null pointers.
     let w = unsafe { &mut *world };
-    let parent = (parent_commander_id != u64::MAX).then(|| CommandNodeId::from_raw(parent_commander_id));
+    let parent =
+        (parent_commander_id != u64::MAX).then(|| CommandNodeId::from_raw(parent_commander_id));
     let id = w.manager.create_platoon(FactionId(faction_id), parent);
     // SAFETY: Caller guarantees writable pointer.
     unsafe {
@@ -660,24 +661,30 @@ pub unsafe extern "C" fn nemesis_world_get_debug_draw(
     // SAFETY: Caller guarantees valid non-null pointers.
     let w = unsafe { &mut *world };
     w.last_debug_lines.clear();
-    w.last_debug_lines
-        .extend(w.manager.debug_draw().lines.iter().map(|l| NemesisDebugLine {
-            start: l.start.into(),
-            end: l.end.into(),
-            color_rgba: l.color_rgba,
-        }));
-    w.last_debug_spheres.clear();
-    w.last_debug_spheres.extend(
+    w.last_debug_lines.extend(
         w.manager
             .debug_draw()
-            .spheres
+            .lines
             .iter()
-            .map(|s| NemesisDebugSphere {
-                center: s.center.into(),
-                radius: s.radius,
-                color_rgba: s.color_rgba,
+            .map(|l| NemesisDebugLine {
+                start: l.start.into(),
+                end: l.end.into(),
+                color_rgba: l.color_rgba,
             }),
     );
+    w.last_debug_spheres.clear();
+    w.last_debug_spheres
+        .extend(
+            w.manager
+                .debug_draw()
+                .spheres
+                .iter()
+                .map(|s| NemesisDebugSphere {
+                    center: s.center.into(),
+                    radius: s.radius,
+                    color_rgba: s.color_rgba,
+                }),
+        );
     // SAFETY: Caller guarantees writable output pointers.
     unsafe {
         *out_lines = w.last_debug_lines.as_ptr();
@@ -738,7 +745,10 @@ pub unsafe extern "C" fn nemesis_world_import_memory(
     } else {
         unsafe { slice::from_raw_parts(data, len as usize) }
     };
-    match w.manager.import_tactical_memory(FactionId(faction_id), bytes) {
+    match w
+        .manager
+        .import_tactical_memory(FactionId(faction_id), bytes)
+    {
         Ok(()) => NemesisStatus::Ok,
         Err(_) => NemesisStatus::InvalidArgument,
     }
@@ -859,9 +869,8 @@ pub unsafe extern "C" fn nemesis_world_step(
             return NemesisStatus::NullPointer;
         }
         // SAFETY: `obstacle_deltas` is non-null with `obstacle_deltas_len` initialized elements.
-        let deltas = unsafe {
-            slice::from_raw_parts(inp.obstacle_deltas, inp.obstacle_deltas_len as usize)
-        };
+        let deltas =
+            unsafe { slice::from_raw_parts(inp.obstacle_deltas, inp.obstacle_deltas_len as usize) };
         for d in deltas {
             match d.op {
                 0 => step_in.obstacle_deltas.push(ObstacleDelta::Upsert {
@@ -1281,16 +1290,48 @@ mod tests {
 
         // Upload a 2-polygon 3D NavMesh connected across a portal.
         let poly1 = [
-            NemesisVec3 { x: -20.0, y: -5.0, z: 0.0 },
-            NemesisVec3 { x: 0.0, y: -5.0, z: 0.0 },
-            NemesisVec3 { x: 0.0, y: 5.0, z: 0.0 },
-            NemesisVec3 { x: -20.0, y: 5.0, z: 0.0 },
+            NemesisVec3 {
+                x: -20.0,
+                y: -5.0,
+                z: 0.0,
+            },
+            NemesisVec3 {
+                x: 0.0,
+                y: -5.0,
+                z: 0.0,
+            },
+            NemesisVec3 {
+                x: 0.0,
+                y: 5.0,
+                z: 0.0,
+            },
+            NemesisVec3 {
+                x: -20.0,
+                y: 5.0,
+                z: 0.0,
+            },
         ];
         let poly2 = [
-            NemesisVec3 { x: 0.0, y: -5.0, z: 0.0 },
-            NemesisVec3 { x: 20.0, y: -5.0, z: 0.0 },
-            NemesisVec3 { x: 20.0, y: 5.0, z: 0.0 },
-            NemesisVec3 { x: 0.0, y: 5.0, z: 0.0 },
+            NemesisVec3 {
+                x: 0.0,
+                y: -5.0,
+                z: 0.0,
+            },
+            NemesisVec3 {
+                x: 20.0,
+                y: -5.0,
+                z: 0.0,
+            },
+            NemesisVec3 {
+                x: 20.0,
+                y: 5.0,
+                z: 0.0,
+            },
+            NemesisVec3 {
+                x: 0.0,
+                y: 5.0,
+                z: 0.0,
+            },
         ];
         // SAFETY: Valid pointers and vertex arrays.
         assert_eq!(
@@ -1313,7 +1354,11 @@ mod tests {
                     world,
                     1,
                     2,
-                    NemesisVec3 { x: 0.0, y: 0.0, z: 0.0 },
+                    NemesisVec3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
                     1.0,
                 )
             },
@@ -1350,7 +1395,11 @@ mod tests {
                 nemesis_world_upsert_zone(
                     world,
                     1,
-                    NemesisVec3 { x: 15.0, y: 0.0, z: 0.0 },
+                    NemesisVec3 {
+                        x: 15.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
                     0,
                     0,
                     1.0,
@@ -1362,7 +1411,15 @@ mod tests {
         // SAFETY: Valid pointer.
         assert_eq!(
             unsafe {
-                nemesis_world_set_objective(world, 0, NemesisVec3 { x: 15.0, y: 0.0, z: 0.0 })
+                nemesis_world_set_objective(
+                    world,
+                    0,
+                    NemesisVec3 {
+                        x: 15.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                )
             },
             NemesisStatus::Ok
         );
@@ -1377,7 +1434,11 @@ mod tests {
             faction_id: 1,
             locomotion_domain: LocomotionDomain::Foot as u8,
             autonomous: 1,
-            position: NemesisVec3 { x: -10.0, y: 0.0, z: 0.0 },
+            position: NemesisVec3 {
+                x: -10.0,
+                y: 0.0,
+                z: 0.0,
+            },
             yaw_rad: 0.0,
             pitch_rad: 0.0,
             velocity: NemesisVec3::default(),

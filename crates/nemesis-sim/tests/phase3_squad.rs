@@ -79,7 +79,10 @@ fn squad_shares_intel_non_omnisciently_via_command_node() {
             "expected occluded squadmate to receive squad contact report"
         );
         let has_report = b.contacts().any(|c| c.source == ContactSource::Report);
-        assert!(has_report, "expected contact source to be ContactSource::Report");
+        assert!(
+            has_report,
+            "expected contact source to be ContactSource::Report"
+        );
     }
 }
 
@@ -171,7 +174,10 @@ fn squad_executes_fix_and_flank_orders_and_replays_bit_identically() {
             }
         )
     });
-    assert!(issued_suppress, "expected squad to issue SuppressArea order");
+    assert!(
+        issued_suppress,
+        "expected squad to issue SuppressArea order"
+    );
     assert!(issued_flank, "expected squad to issue FlankTarget order");
 
     // Verify full squad scenario replays bit-identically without SimArena.

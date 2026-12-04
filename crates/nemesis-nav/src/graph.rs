@@ -240,18 +240,8 @@ mod tests {
 
         graph.connect_bidirectional(WaypointId(1), WaypointId(2), 1.0, WaypointFlags::LADDER);
         graph.connect_bidirectional(WaypointId(2), WaypointId(4), 1.0, WaypointFlags::NONE);
-        graph.connect_bidirectional(
-            WaypointId(1),
-            WaypointId(3),
-            1.0,
-            WaypointFlags::VEHICLE_OK,
-        );
-        graph.connect_bidirectional(
-            WaypointId(3),
-            WaypointId(4),
-            1.0,
-            WaypointFlags::VEHICLE_OK,
-        );
+        graph.connect_bidirectional(WaypointId(1), WaypointId(3), 1.0, WaypointFlags::VEHICLE_OK);
+        graph.connect_bidirectional(WaypointId(3), WaypointId(4), 1.0, WaypointFlags::VEHICLE_OK);
 
         let foot_path = graph.find_path(
             Vec3::new(0.0, 0.0, 0.0),

@@ -297,8 +297,7 @@ impl NavBackend for NavMesh {
                 if !poly_allows_domain(next_poly.flags, domain) {
                     continue;
                 }
-                let step =
-                    cur_poly.centroid.distance(next_poly.centroid) * portal.cost_multiplier;
+                let step = cur_poly.centroid.distance(next_poly.centroid) * portal.cost_multiplier;
                 let tentative_g = cur_g + step;
                 if tentative_g < g_score.get(&portal.neighbor).copied().unwrap_or(f32::MAX) {
                     came_from.insert(
@@ -348,7 +347,10 @@ fn funnel_smooth(start: Vec3, goal: Vec3, portals: &[(Vec3, Vec3)]) -> Vec<Vec3>
                 right_idx = i;
             } else {
                 // Right crossed over left -> commit left as new apex.
-                if path.last().is_none_or(|p: &Vec3| p.distance_sq(left) > 1e-6) {
+                if path
+                    .last()
+                    .is_none_or(|p: &Vec3| p.distance_sq(left) > 1e-6)
+                {
                     path.push(left);
                 }
                 let apex_idx = left_idx;
@@ -368,7 +370,10 @@ fn funnel_smooth(start: Vec3, goal: Vec3, portals: &[(Vec3, Vec3)]) -> Vec<Vec3>
                 left_idx = i;
             } else {
                 // Left crossed over right -> commit right as new apex.
-                if path.last().is_none_or(|p: &Vec3| p.distance_sq(right) > 1e-6) {
+                if path
+                    .last()
+                    .is_none_or(|p: &Vec3| p.distance_sq(right) > 1e-6)
+                {
                     path.push(right);
                 }
                 let apex_idx = right_idx;
@@ -384,7 +389,10 @@ fn funnel_smooth(start: Vec3, goal: Vec3, portals: &[(Vec3, Vec3)]) -> Vec<Vec3>
         i += 1;
     }
 
-    if path.last().is_none_or(|p: &Vec3| p.distance_sq(goal) > 1e-6) {
+    if path
+        .last()
+        .is_none_or(|p: &Vec3| p.distance_sq(goal) > 1e-6)
+    {
         path.push(goal);
     }
     path

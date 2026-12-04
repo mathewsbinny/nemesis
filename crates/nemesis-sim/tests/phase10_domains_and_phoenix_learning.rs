@@ -10,7 +10,10 @@ use nemesis_proto::{
 
 #[test]
 fn fixed_wing_rotary_naval_and_parachute_controllers_emit_domain_controls() {
-    let bounds = Aabb::new(Vec3::new(-200.0, -200.0, 0.0), Vec3::new(200.0, 200.0, 200.0));
+    let bounds = Aabb::new(
+        Vec3::new(-200.0, -200.0, 0.0),
+        Vec3::new(200.0, 200.0, 200.0),
+    );
     let mut rt = NemesisRuntime::new(RuntimeConfig {
         seed: WorldSeed(1001),
         ..RuntimeConfig::default()
@@ -170,7 +173,11 @@ fn medic_and_engineer_roles_emit_support_actions_and_slots() {
     assert_eq!(out.commands.len(), 2);
 
     assert_eq!(out.commands[0].intent, HighLevelIntent::SupportAlly);
-    assert!(out.commands[0].actions.contains(ActionFlags::HEAL_OR_REVIVE));
+    assert!(
+        out.commands[0]
+            .actions
+            .contains(ActionFlags::HEAL_OR_REVIVE)
+    );
     assert_eq!(out.commands[0].desired_slot, Some(2));
 
     assert_eq!(out.commands[1].intent, HighLevelIntent::SupportAlly);

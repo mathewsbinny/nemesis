@@ -225,9 +225,7 @@ impl TacticalMemory {
     /// Encodes all 4 Phoenix learning layers into a compact versioned binary buffer.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(
-            34 + self.danger.len() * 8
-                + self.stuck_escapes.len() * 29
-                + self.perches.len() * 20,
+            34 + self.danger.len() * 8 + self.stuck_escapes.len() * 29 + self.perches.len() * 20,
         );
         out.extend_from_slice(&MEMORY_MAGIC);
         out.extend_from_slice(&MEMORY_VERSION.to_le_bytes());
@@ -285,13 +283,13 @@ impl TacticalMemory {
             if *pos + 4 > data.len() {
                 return Err(MemoryError::UnexpectedEof);
             }
-            let v = u32::from_le_bytes([data[*pos], data[*pos + 1], data[*pos + 2], data[*pos + 3]]);
+            let v =
+                u32::from_le_bytes([data[*pos], data[*pos + 1], data[*pos + 2], data[*pos + 3]]);
             *pos += 4;
             Ok(v)
         };
-        let read_f32 = |pos: &mut usize| -> Result<f32, MemoryError> {
-            Ok(f32::from_bits(read_u32(pos)?))
-        };
+        let read_f32 =
+            |pos: &mut usize| -> Result<f32, MemoryError> { Ok(f32::from_bits(read_u32(pos)?)) };
 
         let origin_x = read_f32(&mut pos)?;
         let origin_y = read_f32(&mut pos)?;

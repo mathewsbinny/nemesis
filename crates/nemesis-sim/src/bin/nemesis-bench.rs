@@ -49,7 +49,10 @@ impl SyncAgentController for BenchController {
 
 fn bench_config(agent_count: usize, threads: usize, ticks: u64) -> (u128, u128, u128, u64) {
     let mut arena = SimArena::new(
-        Aabb::new(Vec3::new(-500.0, -500.0, -1.0), Vec3::new(500.0, 500.0, 20.0)),
+        Aabb::new(
+            Vec3::new(-500.0, -500.0, -1.0),
+            Vec3::new(500.0, 500.0, 20.0),
+        ),
         1.0 / 30.0,
     );
     for i in 0..agent_count {
@@ -95,12 +98,24 @@ fn bench_config(agent_count: usize, threads: usize, ticks: u64) -> (u128, u128, 
 
 fn main() {
     println!("Nemesis Scale Benchmark (microseconds per NemesisRuntime::step_parallel tick)");
-    println!("{:<10} {:<10} {:<10} {:<10} {:<10} {:<18}", "Agents", "Threads", "p50(us)", "p95(us)", "p99(us)", "FinalHash");
+    println!(
+        "{:<10} {:<10} {:<10} {:<10} {:<10} {:<18}",
+        "Agents", "Threads", "p50(us)", "p95(us)", "p99(us)", "FinalHash"
+    );
     for agents in [100usize, 500, 1000] {
         let (s50, s95, s99, sh) = bench_config(agents, 1, 50);
-        println!("{agents:<10} {:<10} {s50:<10} {s95:<10} {s99:<10} {sh:#018x}", 1);
+        println!(
+            "{agents:<10} {:<10} {s50:<10} {s95:<10} {s99:<10} {sh:#018x}",
+            1
+        );
         let (p50, p95, p99, ph) = bench_config(agents, 4, 50);
-        println!("{agents:<10} {:<10} {p50:<10} {p95:<10} {p99:<10} {ph:#018x}", 4);
-        assert_eq!(sh, ph, "hash mismatch between 1 and 4 threads at {agents} agents");
+        println!(
+            "{agents:<10} {:<10} {p50:<10} {p95:<10} {p99:<10} {ph:#018x}",
+            4
+        );
+        assert_eq!(
+            sh, ph,
+            "hash mismatch between 1 and 4 threads at {agents} agents"
+        );
     }
 }

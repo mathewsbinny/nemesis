@@ -1,13 +1,9 @@
 //! Phase 7 integration tests: online kill-zone learning, cross-match TacticalMemory persistence,
 //! cost-aware A* detouring, TacticalBandit adaptation, and OpponentModel tracking.
 
-use nemesis_ai::{
-    OpponentModel, SensorConfig, TacticalAgentManager, TacticalPlay, TelemetryMask,
-};
+use nemesis_ai::{OpponentModel, SensorConfig, TacticalAgentManager, TacticalPlay, TelemetryMask};
 use nemesis_core::{NemesisRuntime, RuntimeConfig};
-use nemesis_proto::{
-    Aabb, FactionId, LocomotionDomain, Tick, Vec3, WorldEvent, WorldSeed, ZoneId,
-};
+use nemesis_proto::{Aabb, FactionId, LocomotionDomain, Tick, Vec3, WorldEvent, WorldSeed, ZoneId};
 use nemesis_sim::{ScheduledTrigger, SimArena, run_scenario};
 
 #[test]
@@ -78,7 +74,10 @@ fn cross_match_kill_zone_memory_makes_agents_detour_around_learned_ambush() {
         SensorConfig::default(),
         TelemetryMask::NONE,
     );
-    assert!(mgr2.import_tactical_memory(FactionId(1), &memory_bytes).is_ok());
+    assert!(
+        mgr2.import_tactical_memory(FactionId(1), &memory_bytes)
+            .is_ok()
+    );
     mgr2.set_objective(0, Vec3::new(10.0, 0.0, 1.0));
 
     let mut max_abs_y: f32 = 0.0;

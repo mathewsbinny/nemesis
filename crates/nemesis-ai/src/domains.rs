@@ -285,7 +285,10 @@ pub fn evaluate_kit_support(
                     .get(id)
                     .copied()
                     .unwrap_or(LocomotionDomain::Foot);
-                let is_vehicle = !matches!(domain, LocomotionDomain::Foot | LocomotionDomain::Stationary);
+                let is_vehicle = !matches!(
+                    domain,
+                    LocomotionDomain::Foot | LocomotionDomain::Stationary
+                );
                 if !is_vehicle {
                     continue;
                 }

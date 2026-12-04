@@ -10,7 +10,9 @@ use crate::arena::SimArena;
 /// Failure detected while running a scenario or verifying a replay.
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub enum ScenarioError {
-    NonFiniteCommand { tick: Tick },
+    NonFiniteCommand {
+        tick: Tick,
+    },
     ReplayHashMismatch {
         tick: Tick,
         expected: u64,

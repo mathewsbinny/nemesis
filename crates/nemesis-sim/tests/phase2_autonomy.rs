@@ -125,7 +125,10 @@ fn non_omniscient_agent_investigates_auditory_contact_behind_wall() {
             }
         )
     });
-    assert!(investigated, "expected agent to choose InvestigateContact after sound");
+    assert!(
+        investigated,
+        "expected agent to choose InvestigateContact after sound"
+    );
 
     let pos = arena
         .entity(listener)

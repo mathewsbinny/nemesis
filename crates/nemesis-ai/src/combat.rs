@@ -257,7 +257,9 @@ impl TacticalAgentManager {
 
     /// Exports learned spatial kill-zone memory for `faction` as versioned bytes.
     pub fn export_tactical_memory(&self, faction: FactionId) -> Option<Vec<u8>> {
-        self.tactical_memories.get(&faction).map(TacticalMemory::encode)
+        self.tactical_memories
+            .get(&faction)
+            .map(TacticalMemory::encode)
     }
 
     /// Imports persisted spatial kill-zone memory for `faction` (enabling cross-match learning).
@@ -337,11 +339,7 @@ impl TacticalAgentManager {
     }
 
     /// Assigns a continuous `AgentPerformanceProfile` (with hard human-fairness caps) to an agent.
-    pub fn set_performance_profile(
-        &mut self,
-        agent_index: u32,
-        profile: AgentPerformanceProfile,
-    ) {
+    pub fn set_performance_profile(&mut self, agent_index: u32, profile: AgentPerformanceProfile) {
         let skill_prof = profile.to_skill_profile();
         self.performance_overrides.insert(agent_index, profile);
         for (&id, st) in &mut self.agents {
@@ -569,9 +567,9 @@ impl TacticalAgentManager {
 
         let plt_ids = self.platoon_units.clone();
         for plt_id in plt_ids {
-            let _ = self
-                .platoon_policy
-                .evaluate_platoon(plt_id, world.tick, &mut self.command_graph);
+            let _ =
+                self.platoon_policy
+                    .evaluate_platoon(plt_id, world.tick, &mut self.command_graph);
         }
 
         // Run SquadPolicy for each squad unit.
@@ -789,7 +787,10 @@ impl AgentController for TacticalAgentManager {
             .map(|p| p.picture.contacts.values().copied().collect())
             .unwrap_or_default();
 
-        let default_obj = self.default_objectives.get(&agent.agent_id.index()).copied();
+        let default_obj = self
+            .default_objectives
+            .get(&agent.agent_id.index())
+            .copied();
         let perf_profile = self
             .performance_overrides
             .get(&agent.agent_id.index())
@@ -845,7 +846,9 @@ impl AgentController for TacticalAgentManager {
         // Low-readiness agents spot/callout slightly less frequently (every other tick),
         // while keeping perception 100% non-omniscient and deterministic.
         let can_spot_this_tick = readiness >= 0.35 || world.tick.0.is_multiple_of(2);
-        if can_spot_this_tick && let (Some(sender), Some(recipient)) = (agent_node_id, parent_squad_id) {
+        if can_spot_this_tick
+            && let (Some(sender), Some(recipient)) = (agent_node_id, parent_squad_id)
+        {
             for rec in st.belief.contacts() {
                 if rec.source != ContactSource::Report && rec.last_sensed_tick == world.tick {
                     self.command_graph.send_report(Report {
@@ -934,7 +937,10 @@ impl AgentController for TacticalAgentManager {
         let high_suppression = st.weapon.suppression >= 0.4;
         let cover_hp_threshold = 0.58 + 0.24 * readiness;
         let need_cover_check = primary.is_some()
-            && (health_ratio < cover_hp_threshold || recently_hit || reloading_or_empty || high_suppression);
+            && (health_ratio < cover_hp_threshold
+                || recently_hit
+                || reloading_or_empty
+                || high_suppression);
         let cover_pos = if need_cover_check {
             primary.and_then(|p| {
                 self.cover_reservations.claim_cover(
@@ -1120,7 +1126,9 @@ impl AgentController for TacticalAgentManager {
                     Some(MissionType::HoldPosition(pos)) => (Some(pos), 3.5, true),
                     None => (st.objective, 4.0, false),
                 },
-                TacticalIntent::InvestigateContact => (primary.map(|p| p.last_known_pos), 4.0, false),
+                TacticalIntent::InvestigateContact => {
+                    (primary.map(|p| p.last_known_pos), 4.0, false)
+                }
                 TacticalIntent::MoveToObjective => (st.objective, 4.5, false),
             }
         };

@@ -79,7 +79,11 @@ impl<T> ComponentTable<T> {
     /// Returns a shared reference if `entity` (matching generation) has this component.
     #[inline]
     pub fn get(&self, entity: EntityId) -> Option<&T> {
-        let entry = self.sparse.get(entity.index() as usize).copied().flatten()?;
+        let entry = self
+            .sparse
+            .get(entity.index() as usize)
+            .copied()
+            .flatten()?;
         if entry.generation == entity.generation() {
             self.dense_values.get(entry.dense_index as usize)
         } else {
@@ -90,7 +94,11 @@ impl<T> ComponentTable<T> {
     /// Returns a mutable reference if `entity` (matching generation) has this component.
     #[inline]
     pub fn get_mut(&mut self, entity: EntityId) -> Option<&mut T> {
-        let entry = self.sparse.get(entity.index() as usize).copied().flatten()?;
+        let entry = self
+            .sparse
+            .get(entity.index() as usize)
+            .copied()
+            .flatten()?;
         if entry.generation == entity.generation() {
             self.dense_values.get_mut(entry.dense_index as usize)
         } else {

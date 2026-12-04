@@ -48,7 +48,10 @@ impl SyncAgentController for ParallelPatrolController {
 
 fn build_large_arena(agent_count: usize) -> SimArena {
     let mut arena = SimArena::new(
-        Aabb::new(Vec3::new(-500.0, -500.0, -1.0), Vec3::new(500.0, 500.0, 20.0)),
+        Aabb::new(
+            Vec3::new(-500.0, -500.0, -1.0),
+            Vec3::new(500.0, 500.0, 20.0),
+        ),
         1.0 / 30.0,
     );
     for i in 0..agent_count {

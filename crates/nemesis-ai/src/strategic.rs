@@ -221,6 +221,13 @@ impl StrategicCommanderPolicy {
         influence: &InfluenceMap2D,
         graph: &mut CommandGraph,
     ) -> Vec<Order> {
-        self.evaluate_theatre_with_model(commander_id, current_tick, objectives, influence, None, graph)
+        self.evaluate_theatre_with_model(
+            commander_id,
+            current_tick,
+            objectives,
+            influence,
+            None,
+            graph,
+        )
     }
 }

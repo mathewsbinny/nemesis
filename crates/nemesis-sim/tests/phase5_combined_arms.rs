@@ -12,7 +12,10 @@ use nemesis_proto::{Aabb, AgentId, EntityId, FactionId, Tick, Vec3, WorldSeed, Z
 
 #[test]
 fn strategic_commander_and_platoon_deploy_reserve_to_hotspot() {
-    let bounds = Aabb::new(Vec3::new(-100.0, -100.0, 0.0), Vec3::new(100.0, 100.0, 20.0));
+    let bounds = Aabb::new(
+        Vec3::new(-100.0, -100.0, 0.0),
+        Vec3::new(100.0, 100.0, 20.0),
+    );
     let mut influence = InfluenceMap2D::new(bounds, 5.0);
     let mut graph = CommandGraph::new();
 
@@ -54,18 +57,25 @@ fn strategic_commander_and_platoon_deploy_reserve_to_hotspot() {
         replan_interval_ticks: 10,
         comms_latency_ticks: 1,
     };
-    let issued_strat = strat.evaluate_theatre(commander, Tick(10), &objectives, &influence, &mut graph);
+    let issued_strat =
+        strat.evaluate_theatre(commander, Tick(10), &objectives, &influence, &mut graph);
     assert_eq!(issued_strat.len(), 2);
     graph.pump_messages(Tick(11));
 
     // Platoon 1 gets highest priority: HoldPosition on contested friendly Zone 1.
     assert_eq!(
-        graph.node(platoon1).and_then(|n| n.active_order).map(|o| o.mission),
+        graph
+            .node(platoon1)
+            .and_then(|n| n.active_order)
+            .map(|o| o.mission),
         Some(MissionType::HoldPosition(Vec3::new(-40.0, 0.0, 0.0)))
     );
     // Platoon 2 gets second priority: AssaultObjective on neutral Zone 2.
     assert_eq!(
-        graph.node(platoon2).and_then(|n| n.active_order).map(|o| o.mission),
+        graph
+            .node(platoon2)
+            .and_then(|n| n.active_order)
+            .map(|o| o.mission),
         Some(MissionType::AssaultObjective(Vec3::new(0.0, 20.0, 0.0)))
     );
 
