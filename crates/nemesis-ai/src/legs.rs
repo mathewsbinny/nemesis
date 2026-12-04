@@ -66,6 +66,8 @@ pub struct LegStats {
     pub dismounts: u32,
     pub legs_done: u32,
     pub failures: u32,
+    /// Why the last failed plan failed.
+    pub last_failure: Option<PlanError>,
 }
 
 /// The agent as the executor sees it this tick.
@@ -97,6 +99,15 @@ pub struct LegTuning {
     pub vehicle_arrive_m: [f32; 4],
     /// Ticks without 0.5 m of progress before a stuck replan.
     pub stuck_ticks: u32,
+    /// A foot leg that ends in boarding is done this close (plan distance) to its end, metres: a seat's entry point
+    /// can sit inside the vehicle's hull (a tank's driver seat enters at the hull's centre), so walking to it within
+    /// `foot_arrive_m` never ends; BFBC2 lets a soldier in from about 4-5 m.
+    pub board_arrive_m: f32,
+    /// After a stuck replan on foot, ticks spent side-stepping (with a jump) before following the new plan.
+    pub unstick_ticks: u32,
+    /// After a failed plan, ticks before the same goal is planned again (a goal off the mesh would otherwise be
+    /// planned every tick by every agent: on MP_012GR twelve bots cut the server to 13 fps).
+    pub plan_retry_ticks: u32,
     /// Ticks allowed for a mount or dismount before a replan.
     pub seat_timeout_ticks: u32,
     /// Ticks between `check_plan` calls.
@@ -114,6 +125,9 @@ impl Default for LegTuning {
             glide_speed: 5.0,
             vehicle_arrive_m: [3.0, 5.0, 8.0, 40.0],
             stuck_ticks: 90,
+            board_arrive_m: 3.5,
+            unstick_ticks: 20,
+            plan_retry_ticks: 30,
             seat_timeout_ticks: 150,
             check_every: 15,
             tick_hz: 30,
@@ -139,6 +153,15 @@ pub struct LegExecutor {
     ride_moved: f32,
     ride_board_pos: Vec3,
     stopped_since: Option<Tick>,
+    /// The last foot move direction (the side-step after a stuck replan is across it).
+    last_dir: Vec3,
+    /// Side-stepping until this tick, in this direction.
+    unstick_until: Tick,
+    unstick_dir: Vec3,
+    /// Alternates the side of successive side-steps.
+    unstick_left: bool,
+    /// A failed plan's goal is not planned again before this tick.
+    retry_at: Tick,
     pub stats: LegStats,
     pub tuning: LegTuning,
 }
@@ -173,6 +196,11 @@ impl LegExecutor {
             ride_moved: 0.0,
             ride_board_pos: Vec3::ZERO,
             stopped_since: None,
+            last_dir: Vec3::ZERO,
+            unstick_until: Tick(0),
+            unstick_dir: Vec3::ZERO,
+            unstick_left: false,
+            retry_at: Tick(0),
             stats: LegStats::default(),
             tuning,
         }
@@ -264,7 +292,9 @@ impl LegExecutor {
             }
             Err(e) => {
                 self.stats.failures += 1;
+                self.stats.last_failure = Some(e);
                 self.phase = LegPhase::Idle;
+                self.retry_at = Tick(now.0 + u64::from(self.tuning.plan_retry_ticks));
                 Err(e)
             }
         }
@@ -349,6 +379,14 @@ impl LegExecutor {
             return LegStatus::Idle;
         };
 
+        // A goal that just failed to plan waits before the next attempt (unless the goal moved).
+        if self.plan.is_none()
+            && now.0 < self.retry_at.0
+            && self.goal.is_some_and(|g| g.distance(goal) <= 2.0)
+        {
+            return LegStatus::Idle;
+        }
+
         // Replanning triggers.
         let mut want = match (self.plan.as_ref(), self.goal) {
             (None, _) | (_, None) => true,
@@ -382,6 +420,21 @@ impl LegExecutor {
         {
             want = true;
             self.stats.replans_stuck += 1;
+            // Blocked by something the plan does not know (a parked vehicle, a prop): step aside, alternating
+            // sides, before following the new plan.
+            if self.current_leg().is_some_and(|l| l.mode == LegMode::Foot)
+                && self.last_dir.length_sq() > 1e-6
+            {
+                self.unstick_left = !self.unstick_left;
+                let d = self.last_dir;
+                let side = if self.unstick_left {
+                    Vec3::new(-d.y, d.x, 0.0)
+                } else {
+                    Vec3::new(d.y, -d.x, 0.0)
+                };
+                self.unstick_dir = (side - d.scale(0.5)).normalize_or_zero();
+                self.unstick_until = Tick(now.0 + u64::from(self.tuning.unstick_ticks));
+            }
         }
         if !want
             && matches!(self.phase, LegPhase::Boarding | LegPhase::Dismounting)
@@ -481,6 +534,14 @@ impl LegExecutor {
             self.finish_leg(nav, a, leg, now, out);
             return;
         }
+        if leg.mode == LegMode::Foot && now.0 < self.unstick_until.0 {
+            out.locomotion.move_dir = self.unstick_dir;
+            out.locomotion.desired_speed = self.tuning.foot_speed;
+            out.locomotion.jump =
+                now.0 + u64::from(self.tuning.unstick_ticks) < self.unstick_until.0 + 4;
+            self.best_at = now;
+            return;
+        }
         let radius = self.arrive_radius(leg);
         let flying = matches!(leg.mode, LegMode::Heli | LegMode::Plane);
         // Advance past reached waypoints.
@@ -499,7 +560,9 @@ impl LegExecutor {
             self.best_dist = f32::MAX;
             self.best_at = now;
         }
-        if self.wp >= n || (self.wp == n - 1 && self.at_leg_end(a, leg)) {
+        // A walk to a seat ends within the boarding distance even with waypoints left inside the hull.
+        let to_seat = leg.mode == LegMode::Foot && matches!(leg.exit, LegTransition::Board { .. });
+        if self.wp >= n || ((self.wp == n - 1 || to_seat) && self.at_leg_end(a, leg)) {
             self.finish_leg(nav, a, leg, now, out);
             return;
         }
@@ -539,6 +602,9 @@ impl LegExecutor {
         }
         out.locomotion.move_dir = dir.normalize_or_zero();
         out.locomotion.desired_speed = speed;
+        if leg.mode == LegMode::Foot {
+            self.last_dir = out.locomotion.move_dir;
+        }
         match prev.action {
             WaypointAction::JumpUp => out.locomotion.jump = true,
             WaypointAction::Door { .. } => out.engagement.interact = true,
@@ -568,6 +634,10 @@ impl LegExecutor {
                 }
             }
             LegMode::Parachute => a.pos.z <= leg.end.z + 1.0 && plan_dist(a.pos, leg.end) <= 25.0,
+            LegMode::Foot if matches!(leg.exit, LegTransition::Board { .. }) => {
+                plan_dist(a.pos, leg.end) <= self.tuning.board_arrive_m
+                    && (a.pos.z - leg.end.z).abs() < 3.0
+            }
             _ => plan_dist(a.pos, leg.end) <= r.max(1.0) && (a.pos.z - leg.end.z).abs() < 3.0,
         }
     }
@@ -779,5 +849,39 @@ mod tests {
         assert!(arrived.is_some_and(|t| t < 80), "arrived at {arrived:?}");
         assert_eq!(ex.stats.plans, 1);
         assert!(a.pos.distance(goal) < 1.0);
+    }
+
+    #[test]
+    fn a_blocked_walker_steps_aside_and_jumps_after_a_stuck_replan() {
+        // Something the plan does not know stops the agent at x = 5: after the stuck replan it side-steps across
+        // its way (and jumps) instead of pushing on into the obstacle.
+        let mut nav = world();
+        let mut ex = LegExecutor::default();
+        let mut a = LegAgent {
+            agent: AgentId::new(0, 0),
+            entity: EntityId::new(0, 0),
+            faction: FactionId(1),
+            pos: Vec3::new(0.0, 0.0, 0.0),
+            vel: Vec3::ZERO,
+            yaw: 0.0,
+            in_vehicle: false,
+            profile: NavAgentProfile::default(),
+        };
+        let goal = Vec3::new(10.0, 0.0, 0.0);
+        let (mut sidestep, mut jumped) = (false, false);
+        for t in 1..300u64 {
+            let mut out = AgentIntents::default();
+            let _ = ex.tick(&mut nav, &a, Some(goal), Tick(t), &NoOverlay, &mut out);
+            let d = out.locomotion.move_dir;
+            sidestep |= d.y.abs() > 0.5;
+            jumped |= out.locomotion.jump;
+            let step = d
+                .normalize_or_zero()
+                .scale(out.locomotion.desired_speed / 30.0);
+            a.pos = a.pos + step;
+            a.pos.x = a.pos.x.min(5.0);
+        }
+        assert!(ex.stats.replans_stuck >= 1, "{:?}", ex.stats);
+        assert!(sidestep && jumped, "side-step {sidestep}, jump {jumped}");
     }
 }
