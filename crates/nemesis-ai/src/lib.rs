@@ -18,6 +18,7 @@ pub mod spread;
 pub mod squad;
 pub mod strategic;
 pub mod telemetry;
+pub mod vehicle_use;
 pub mod vehicles;
 
 pub use channels::{AgentIntents, AimChannel, EngagementChannel, IntentChannel, LocomotionChannel};
@@ -58,6 +59,10 @@ pub use squad::{CoverQuery, CoverReservationTable, SquadPolicy, SquadRole};
 pub use strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective, rank_zones};
 pub use telemetry::{
     AgentTraceEvent, DebugDrawBuffer, DebugLine, DebugSphere, TelemetryLog, TelemetryMask,
+};
+pub use vehicle_use::{
+    Emplacement, EmplacementBoard, EmplacementStats, EmplacementTuning, GunSeeker, GunStep,
+    RIDE_PICKUP_M, RIDE_WAIT_S, RideDriverStep, ride_driver_step,
 };
 pub use vehicles::{
     ArmorClass, CapabilityProfile, CrewSeatRole, EffectorCaps, VehicleCrewHolon,

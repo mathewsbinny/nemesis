@@ -138,6 +138,16 @@ impl SimArena {
         self.entities.get(&id)
     }
 
+    /// Sets an entity's state flags (a scripted host seating an agent: `IN_VEHICLE`; a kill: no `ALIVE`).
+    pub fn set_flags(&mut self, id: EntityId, flags: EntityStateFlags) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            e.flags = flags;
+            if !flags.contains(EntityStateFlags::ALIVE) {
+                e.health = 0.0;
+            }
+        }
+    }
+
     /// Builds the `WorldStepInput` snapshot/delta for `tick`.
     pub fn build_step_input(&mut self, tick: Tick) -> WorldStepInput {
         let mut input = WorldStepInput::empty(tick, self.dt_seconds);

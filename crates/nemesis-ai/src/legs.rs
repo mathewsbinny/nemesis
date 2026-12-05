@@ -174,6 +174,8 @@ pub struct LegExecutor {
     retry_at: Tick,
     /// Plans use no vehicle before this tick (a mount timed out).
     foot_only_until: Tick,
+    /// The only vehicle plans may use (a ride a driver offered; round BOT-LIVE1).
+    vehicle_hint: Option<EntityId>,
     pub stats: LegStats,
     pub tuning: LegTuning,
 }
@@ -214,6 +216,7 @@ impl LegExecutor {
             unstick_left: false,
             retry_at: Tick(0),
             foot_only_until: Tick(0),
+            vehicle_hint: None,
             stats: LegStats::default(),
             tuning,
         }
@@ -241,6 +244,25 @@ impl LegExecutor {
     /// The seat the executor believes it occupies.
     pub const fn seated(&self) -> Option<(EntityId, u8)> {
         self.seated
+    }
+
+    /// Restricts plans to one vehicle (a ride: the driver who claimed this agent's request), or lifts the
+    /// restriction. A change replans at the next tick unless the agent is boarding, getting out or seated.
+    pub fn set_vehicle_hint(&mut self, vehicle: Option<EntityId>) {
+        if self.vehicle_hint == vehicle {
+            return;
+        }
+        self.vehicle_hint = vehicle;
+        if self.seated.is_none()
+            && !matches!(self.phase, LegPhase::Boarding | LegPhase::Dismounting)
+        {
+            self.goal = None;
+        }
+    }
+
+    /// The vehicle plans are restricted to.
+    pub const fn vehicle_hint(&self) -> Option<EntityId> {
+        self.vehicle_hint
     }
 
     /// Forgets the plan (releasing it in the backend).
@@ -294,7 +316,11 @@ impl LegExecutor {
             goal,
             now,
             profile: a.profile,
-            vehicles: (now < self.foot_only_until).then(Vec::new),
+            vehicles: if now < self.foot_only_until {
+                Some(Vec::new())
+            } else {
+                self.vehicle_hint.map(|v| vec![v])
+            },
         };
         match nav.plan(&req, overlay) {
             Ok(p) => {

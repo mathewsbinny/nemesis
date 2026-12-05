@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 
 use nemesis_core::{AgentController, AgentRecord, DeterministicRng, SpatialProxy, WorldView};
 use nemesis_nav::{
-    LegMode, NavAgentProfile, NavBackend, NavEvent, NavGrid2D, NavLeg, NavMesh, NavPerch,
-    NavVehicleState, NavWorld, PathFollower, PerchRole, blend_steering, compute_separation,
+    LegMode, LegTransition, NavAgentProfile, NavBackend, NavEvent, NavGrid2D, NavLeg, NavMesh,
+    NavPerch, NavVehicleState, NavWorld, PathFollower, PerchRole, SeatRole, blend_steering,
+    compute_separation,
 };
 use nemesis_proto::{
-    Aabb, AgentCommand, AgentId, CommandNodeId, EntityStateFlags, FactionId, HighLevelIntent,
-    LocomotionDomain, Tick, Vec3, ZoneId,
+    Aabb, AgentCommand, AgentId, CommandNodeId, EntityId, EntityStateFlags, FactionId,
+    HighLevelIntent, LocomotionDomain, SeatCommand, Tick, Vec3, ZoneId,
 };
 
 use crate::channels::AgentIntents;
@@ -20,8 +21,8 @@ use crate::domains::{
     evaluate_kit_support, evaluate_parachute_drop,
 };
 use crate::game_squad::{
-    BotNeeds, GameSquadConfig, GameSquads, MemberObservation, OrderKind, PlannedMission, Responder,
-    SquadAction, bot_request_need, leash_factor,
+    BotNeeds, ClaimOutcome, GameSquadConfig, GameSquads, MemberId, MemberObservation, OrderKind,
+    PlannedMission, RequestKind, Responder, SquadAction, bot_request_need, leash_factor,
 };
 use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
@@ -36,6 +37,9 @@ use crate::spread::{
 use crate::squad::{CoverQuery, CoverReservationTable, SquadPolicy};
 use crate::strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective, rank_zones};
 use crate::telemetry::{AgentTraceEvent, DebugDrawBuffer, TelemetryLog, TelemetryMask};
+use crate::vehicle_use::{
+    Emplacement, EmplacementBoard, GunSeeker, GunStep, RideDriverStep, ride_driver_step,
+};
 
 /// High-level tactical intentions arbitrated by Utility AI.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -45,6 +49,15 @@ pub enum TacticalIntent {
     ExecuteOrder,
     InvestigateContact,
     MoveToObjective,
+}
+
+/// The agent driving a squad member (rides).
+fn agent_of_member(squads: &GameSquads, team: FactionId, member: MemberId) -> Option<AgentId> {
+    squads
+        .squads(team)
+        .flat_map(|s| s.members.iter())
+        .find(|m| m.member == member)
+        .and_then(|m| m.agent)
 }
 
 /// Finds a deterministic cover position near `agent_pos` that breaks line-of-sight to `threat_pos`.
@@ -196,6 +209,14 @@ pub struct TacticalAgentManager {
     agent_positions: BTreeMap<AgentId, (Vec3, bool, FactionId)>,
     /// Seconds simulated so far (the sum of each tick's `dt`): the game squads' clock.
     clock_s: f32,
+    /// The level's stationary guns and their claims (round BOT-LIVE1).
+    emplacements: EmplacementBoard,
+    /// Agents driving a vehicle (position, team, vehicle): ride responders.
+    drivers: BTreeMap<AgentId, (Vec3, FactionId, EntityId)>,
+    /// Agents seated in a vehicle (the leg executor's seat).
+    seated_in: BTreeMap<AgentId, EntityId>,
+    /// Ride drivers stopped at their requester, since (clock seconds).
+    ride_waits: BTreeMap<AgentId, f32>,
     last_command_tick: Option<Tick>,
     telemetry: TelemetryLog,
     debug_draw: DebugDrawBuffer,
@@ -253,6 +274,10 @@ impl TacticalAgentManager {
             squad_actions: Vec::new(),
             agent_positions: BTreeMap::new(),
             clock_s: 0.0,
+            emplacements: EmplacementBoard::default(),
+            drivers: BTreeMap::new(),
+            seated_in: BTreeMap::new(),
+            ride_waits: BTreeMap::new(),
             last_command_tick: None,
             telemetry: TelemetryLog::new(telemetry_mask),
             debug_draw: DebugDrawBuffer::default(),
@@ -421,6 +446,21 @@ impl TacticalAgentManager {
     /// [`Self::sync_game_squads`] and the game squads' order and request calls, so all of them share one clock.
     pub fn clock_s(&self) -> f32 {
         self.clock_s
+    }
+
+    /// This tick's stationary guns (the host reports them with their occupants; round BOT-LIVE1).
+    pub fn set_emplacements(&mut self, guns: &[Emplacement]) {
+        self.emplacements.set_guns(guns);
+    }
+
+    /// The stationary guns and their claims.
+    pub fn emplacements(&self) -> &EmplacementBoard {
+        &self.emplacements
+    }
+
+    /// The vehicle an agent is driving, if it is a driver.
+    pub fn driving(&self, agent: AgentId) -> Option<EntityId> {
+        self.drivers.get(&agent).map(|d| d.2)
     }
 
     /// The squad actions the command layer produced since the last call (bot leaders' orders).
@@ -939,7 +979,7 @@ impl TacticalAgentManager {
                                 .copied()
                                 .unwrap_or(AgentRole::Rifleman),
                             position,
-                            driver_with_free_seat: !on_foot,
+                            driver_with_free_seat: !on_foot && self.drivers.contains_key(&agent),
                             busy_cost: 0.0,
                         })
                     })
@@ -967,6 +1007,7 @@ impl TacticalAgentManager {
         my_pos: Vec3,
         health_ratio: f32,
         on_foot: bool,
+        objective: Option<Vec3>,
         now_s: f32,
     ) {
         let Some((team, member)) = self.game_squads.member_of_agent(agent) else {
@@ -983,9 +1024,11 @@ impl TacticalAgentManager {
             medic_near,
             ammo_ratio: 1.0,
             vehicle_health_ratio: None,
-            objective_distance_m: 0.0,
+            objective_distance_m: objective.map_or(0.0, |o| o.distance(my_pos)),
             in_vehicle: !on_foot,
-            ride_available: false,
+            ride_available: self.drivers.iter().any(|(&a, &(pos, fac, _))| {
+                a != agent && fac == team && pos.distance(my_pos) <= RequestKind::Ride.range_m()
+            }),
         });
         if let Some(kind) = need {
             self.game_squads
@@ -1162,7 +1205,17 @@ impl AgentController for TacticalAgentManager {
         let claimed_goal = self.claimed_request_goal(agent.agent_id);
         if world.tick.0.is_multiple_of(30) {
             let now_s = self.clock_s;
-            self.post_bot_request(agent.agent_id, my_pos, health_ratio, on_foot, now_s);
+            let objective = squad_order
+                .map(|(p, _)| p)
+                .or_else(|| self.agents.get(&agent.agent_id).and_then(|s| s.objective));
+            self.post_bot_request(
+                agent.agent_id,
+                my_pos,
+                health_ratio,
+                on_foot,
+                objective,
+                now_s,
+            );
         }
 
         // Ensure agent is attached to its assigned squad CommandNode (if any).
@@ -1704,6 +1757,90 @@ impl AgentController for TacticalAgentManager {
                     lane_pts = Some(c.points);
                 }
             }
+            // Stationary guns and rides (round BOT-LIVE1): a gun worth manning, a driver's ride claim, a
+            // requester's ride.
+            let mut seat_override: Option<SeatCommand> = None;
+            let objective_now = squad_order.map(|(p, _)| p).or(st.objective);
+            let seated_gun = self.emplacements.claim_of(agent.agent_id).filter(|g| {
+                in_vehicle
+                    && self
+                        .emplacements
+                        .guns()
+                        .any(|e| e.entity == *g && e.position.distance(my_pos) <= 4.0)
+            });
+            let walking_to_seat = st.legs.phase() == LegPhase::Boarding
+                || st.legs.current_leg().is_some_and(|l| {
+                    l.mode != LegMode::Foot || matches!(l.exit, LegTransition::Board { .. })
+                });
+            let seeker = GunSeeker {
+                agent: agent.agent_id,
+                entity: agent.entity_id,
+                faction: my_faction,
+                pos: my_pos,
+                seated_in: seated_gun,
+                threat: primary.map(|p| p.last_known_pos),
+                objective: objective_now,
+                free: !in_vehicle && claimed_goal.is_none() && !walking_to_seat,
+            };
+            match self.emplacements.step(&seeker, self.clock_s) {
+                Some(GunStep::Approach(p)) => nav_goal = Some(p),
+                Some(GunStep::Mount(g)) => {
+                    nav_goal = None;
+                    seat_override = Some(SeatCommand::Mount {
+                        vehicle_entity: g,
+                        preferred_seat: 0,
+                    });
+                }
+                Some(GunStep::Man(_)) => nav_goal = None,
+                Some(GunStep::Leave(_)) => {
+                    nav_goal = None;
+                    seat_override = Some(SeatCommand::Dismount);
+                }
+                None => {}
+            }
+            if let Some((team, member)) = self.game_squads.member_of_agent(agent.agent_id) {
+                let now_s = self.clock_s;
+                let board = self.game_squads.requests(team);
+                // Requester: plan with the claiming driver's vehicle only; in it, the ride is done.
+                let my_ride = board.and_then(|b| {
+                    b.open()
+                        .find(|r| r.requester == member.member && r.kind == RequestKind::Ride)
+                        .copied()
+                });
+                let ride_vehicle = my_ride
+                    .and_then(|r| r.claimed_by)
+                    .and_then(|drv| agent_of_member(&self.game_squads, team, drv))
+                    .and_then(|a| self.drivers.get(&a).map(|d| d.2));
+                st.legs.set_vehicle_hint(ride_vehicle);
+                // Driver: drive to the requester, wait there, then give up or finish.
+                let my_claim = board.and_then(|b| b.claim_of(member.member).copied());
+                if let Some(r) = my_claim.filter(|r| r.kind == RequestKind::Ride)
+                    && let Some(&(_, _, vehicle)) = self.drivers.get(&agent.agent_id)
+                {
+                    let requester_in = agent_of_member(&self.game_squads, team, r.requester)
+                        .and_then(|a| self.seated_in.get(&a).copied())
+                        == Some(vehicle);
+                    let waiting = self.ride_waits.get(&agent.agent_id).copied();
+                    match ride_driver_step(my_pos, r.position, requester_in, waiting, now_s) {
+                        RideDriverStep::DriveTo(p) => nav_goal = Some(p),
+                        RideDriverStep::Wait => {
+                            self.ride_waits.entry(agent.agent_id).or_insert(now_s);
+                            nav_goal = None;
+                        }
+                        RideDriverStep::Done | RideDriverStep::GiveUp => {
+                            let outcome = if requester_in {
+                                ClaimOutcome::Satisfied
+                            } else {
+                                ClaimOutcome::Failed
+                            };
+                            self.game_squads.requests_mut(team).finish(r.id, outcome);
+                            self.ride_waits.remove(&agent.agent_id);
+                        }
+                    }
+                } else {
+                    self.ride_waits.remove(&agent.agent_id);
+                }
+            }
             if st.jitter_seed == 0 {
                 st.jitter_seed = rng.next_u64() | 1;
             }
@@ -1759,6 +1896,27 @@ impl AgentController for TacticalAgentManager {
                     let pts: Vec<Vec3> = leg.points.iter().map(|w| w.pos).collect();
                     map.stamp_route(owner, &pts, 1.0, world.tick);
                 }
+            }
+            // Who drives what, and who sits where (rides; round BOT-LIVE1).
+            match st.legs.seated().filter(|_| in_vehicle) {
+                Some((vehicle, _)) => {
+                    self.seated_in.insert(agent.agent_id, vehicle);
+                    if st.legs.current_leg().and_then(|l| l.role) == Some(SeatRole::Driver) {
+                        self.drivers
+                            .insert(agent.agent_id, (my_pos, my_faction, vehicle));
+                    } else {
+                        self.drivers.remove(&agent.agent_id);
+                    }
+                }
+                None => {
+                    self.seated_in.remove(&agent.agent_id);
+                    self.drivers.remove(&agent.agent_id);
+                }
+            }
+            if let Some(sc) = seat_override {
+                intents.seat_command = sc;
+                intents.locomotion.move_dir = Vec3::ZERO;
+                intents.locomotion.desired_speed = 0.0;
             }
             if nav_hold {
                 intents.locomotion.move_dir = Vec3::ZERO;
