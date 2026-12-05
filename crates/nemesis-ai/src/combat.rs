@@ -194,6 +194,8 @@ pub struct TacticalAgentManager {
     squad_actions: Vec<SquadAction>,
     /// Each agent's last decided position, domain-on-foot flag and team (request responders, medic checks).
     agent_positions: BTreeMap<AgentId, (Vec3, bool, FactionId)>,
+    /// Seconds simulated so far (the sum of each tick's `dt`): the game squads' clock.
+    clock_s: f32,
     last_command_tick: Option<Tick>,
     telemetry: TelemetryLog,
     debug_draw: DebugDrawBuffer,
@@ -250,6 +252,7 @@ impl TacticalAgentManager {
             game_squads: GameSquads::new(GameSquadConfig::default()),
             squad_actions: Vec::new(),
             agent_positions: BTreeMap::new(),
+            clock_s: 0.0,
             last_command_tick: None,
             telemetry: TelemetryLog::new(telemetry_mask),
             debug_draw: DebugDrawBuffer::default(),
@@ -412,6 +415,12 @@ impl TacticalAgentManager {
             }
         }
         r.actions
+    }
+
+    /// Seconds simulated so far (each command-layer tick adds its `dt`). Hosts pass it as `now_s` to
+    /// [`Self::sync_game_squads`] and the game squads' order and request calls, so all of them share one clock.
+    pub fn clock_s(&self) -> f32 {
+        self.clock_s
     }
 
     /// The squad actions the command layer produced since the last call (bot leaders' orders).
@@ -591,6 +600,9 @@ impl TacticalAgentManager {
             return;
         }
         self.last_command_tick = Some(world.tick);
+        if world.dt_seconds.is_finite() && world.dt_seconds > 0.0 {
+            self.clock_s += world.dt_seconds;
+        }
         self.debug_draw.clear();
 
         // Navigation world: recorded nav events, then this tick's vehicle poses.
@@ -884,7 +896,7 @@ impl TacticalAgentManager {
         if teams.is_empty() {
             return;
         }
-        let now_s = world.tick.0 as f32 * world.dt_seconds;
+        let now_s = self.clock_s;
         if world.tick.0.is_multiple_of(10) && !zones.is_empty() {
             for &team in &teams {
                 let Some(inf) = self.influence_maps.get(&team) else {
@@ -1149,7 +1161,7 @@ impl AgentController for TacticalAgentManager {
             .and_then(|s| s.order.map(|o| (o.position, s.leash_radius_m)));
         let claimed_goal = self.claimed_request_goal(agent.agent_id);
         if world.tick.0.is_multiple_of(30) {
-            let now_s = world.tick.0 as f32 * world.dt_seconds;
+            let now_s = self.clock_s;
             self.post_bot_request(agent.agent_id, my_pos, health_ratio, on_foot, now_s);
         }
 

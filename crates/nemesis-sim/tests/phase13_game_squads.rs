@@ -93,7 +93,11 @@ impl FakeGame {
     /// One poll: the squads go to nemesis, its actions come back into the game, and bot leaders' orders are echoed
     /// the way the game shows them (the newest member order).
     fn poll(&mut self, manager: &mut TacticalAgentManager, tick: u64) {
-        let now_s = tick as f32 * DT;
+        let now_s = manager.clock_s();
+        assert!(
+            (now_s - tick as f32 * DT).abs() < 0.05,
+            "one clock: {now_s} at tick {tick}"
+        );
         let obs = self.observations();
         let actions = manager.sync_game_squads(&obs, now_s);
         self.apply(&actions);
