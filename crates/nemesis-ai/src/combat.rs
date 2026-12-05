@@ -19,6 +19,10 @@ use crate::domains::{
     AgentRole, FixedWingState, drive_fixed_wing, drive_naval_craft, drive_rotary_wing,
     evaluate_kit_support, evaluate_parachute_drop,
 };
+use crate::game_squad::{
+    BotNeeds, GameSquadConfig, GameSquads, MemberObservation, OrderKind, PlannedMission, Responder,
+    SquadAction, bot_request_need, leash_factor,
+};
 use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
 use crate::legs::{LegAgent, LegExecutor, LegPhase, LegStats};
@@ -30,7 +34,7 @@ use crate::spread::{
     assign_lane,
 };
 use crate::squad::{CoverQuery, CoverReservationTable, SquadPolicy};
-use crate::strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective};
+use crate::strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective, rank_zones};
 use crate::telemetry::{AgentTraceEvent, DebugDrawBuffer, TelemetryLog, TelemetryMask};
 
 /// High-level tactical intentions arbitrated by Utility AI.
@@ -184,6 +188,12 @@ pub struct TacticalAgentManager {
     tactical_bandits: BTreeMap<FactionId, TacticalBandit>,
     opponent_models: BTreeMap<FactionId, OpponentModel>,
     cover_reservations: CoverReservationTable,
+    /// The host's game squads, leaders, squad orders and request boards (`crate::game_squad`).
+    game_squads: GameSquads,
+    /// Squad actions for the host (`take_squad_actions`).
+    squad_actions: Vec<SquadAction>,
+    /// Each agent's last decided position, domain-on-foot flag and team (request responders, medic checks).
+    agent_positions: BTreeMap<AgentId, (Vec3, bool, FactionId)>,
     last_command_tick: Option<Tick>,
     telemetry: TelemetryLog,
     debug_draw: DebugDrawBuffer,
@@ -237,6 +247,9 @@ impl TacticalAgentManager {
             tactical_bandits: BTreeMap::new(),
             opponent_models: BTreeMap::new(),
             cover_reservations: CoverReservationTable::new(2.0),
+            game_squads: GameSquads::new(GameSquadConfig::default()),
+            squad_actions: Vec::new(),
+            agent_positions: BTreeMap::new(),
             last_command_tick: None,
             telemetry: TelemetryLog::new(telemetry_mask),
             debug_draw: DebugDrawBuffer::default(),
@@ -345,6 +358,65 @@ impl TacticalAgentManager {
             .entry(faction)
             .or_insert_with(|| InfluenceMap2D::new(self.bounds, (self.cell_size * 2.0).max(2.0)));
         id
+    }
+
+    /// `faction`'s theatre commander: the first created for it, else a new one. Any number of teams.
+    pub fn ensure_commander(&mut self, faction: FactionId) -> CommandNodeId {
+        let existing = self.commander_units.iter().copied().find(|&id| {
+            self.command_graph
+                .node(id)
+                .is_some_and(|n| n.faction == faction)
+        });
+        let id = existing.unwrap_or_else(|| self.create_commander(faction));
+        if self.game_squads.commander(faction).is_none() {
+            self.game_squads.set_commander(faction, id);
+        }
+        id
+    }
+
+    /// The game squads (orders, leaders, request boards).
+    pub fn game_squads(&self) -> &GameSquads {
+        &self.game_squads
+    }
+
+    /// The game squads, to observe orders, post requests or change the settings.
+    pub fn game_squads_mut(&mut self) -> &mut GameSquads {
+        &mut self.game_squads
+    }
+
+    /// Mirrors the host's squads as squad nodes under each team's commander (created per team on first sight)
+    /// and attaches each registered bot to its squad's node. Returns the actions for the host (joins, leaders);
+    /// order actions come from the command layer through [`Self::take_squad_actions`].
+    pub fn sync_game_squads(
+        &mut self,
+        observed: &[MemberObservation],
+        now_s: f32,
+    ) -> Vec<SquadAction> {
+        let teams: std::collections::BTreeSet<FactionId> =
+            observed.iter().map(|o| o.team).collect();
+        for team in teams {
+            let _ = self.ensure_commander(team);
+        }
+        let r = self
+            .game_squads
+            .sync(observed, now_s, &mut self.command_graph);
+        for node in r.new_nodes {
+            self.squad_units.push(node);
+        }
+        for (agent, node) in r.assignments {
+            self.squad_assignments.insert(agent.index(), node);
+            if let Some(agent_node) = self.command_graph.node_for_agent(agent)
+                && self.command_graph.node(agent_node).and_then(|n| n.parent) != Some(node)
+            {
+                self.command_graph.reparent(agent_node, Some(node));
+            }
+        }
+        r.actions
+    }
+
+    /// The squad actions the command layer produced since the last call (bot leaders' orders).
+    pub fn take_squad_actions(&mut self) -> Vec<SquadAction> {
+        core::mem::take(&mut self.squad_actions)
     }
 
     /// Creates an operational Platoon `CommandNode`, optionally attached under a Commander.
@@ -618,6 +690,7 @@ impl TacticalAgentManager {
                     }
                 }
                 nemesis_proto::WorldEvent::ZoneControlChanged { zone, owner } => {
+                    self.game_squads.invalidate_zone(zone);
                     if let Some(z) = self.zone_objectives.get_mut(&zone) {
                         z.owner = owner;
                         z.contested = false;
@@ -758,6 +831,8 @@ impl TacticalAgentManager {
                     .evaluate_platoon(plt_id, world.tick, &mut self.command_graph);
         }
 
+        self.step_game_squads(world, &zones_snapshot);
+
         // Run SquadPolicy for each squad unit.
         let Some(nav) = self.nav_grid.as_ref() else {
             return;
@@ -798,6 +873,112 @@ impl TacticalAgentManager {
                     });
                 }
             }
+        }
+    }
+
+    /// The team plan -> squad orders step (every 10 ticks; the board keeps the 20 s hysteresis), each squad's
+    /// order written into its node, and the request boards: expiry and claims (every 15 ticks). Does nothing
+    /// without game squads.
+    fn step_game_squads(&mut self, world: &WorldView<'_>, zones: &[ZoneObjective]) {
+        let teams: Vec<FactionId> = self.game_squads.teams().collect();
+        if teams.is_empty() {
+            return;
+        }
+        let now_s = world.tick.0 as f32 * world.dt_seconds;
+        if world.tick.0.is_multiple_of(10) && !zones.is_empty() {
+            for &team in &teams {
+                let Some(inf) = self.influence_maps.get(&team) else {
+                    continue;
+                };
+                let missions: Vec<PlannedMission> =
+                    rank_zones(team, zones, inf, self.opponent_models.get(&team))
+                        .into_iter()
+                        .map(|(z, _)| PlannedMission {
+                            zone: z.zone_id,
+                            position: z.position,
+                            kind: if z.owner == Some(team) {
+                                OrderKind::Defend
+                            } else {
+                                OrderKind::Attack
+                            },
+                        })
+                        .collect();
+                let actions = self.game_squads.plan_team(team, &missions, now_s);
+                self.squad_actions.extend(actions);
+            }
+        }
+        self.game_squads
+            .apply_to_graph(&mut self.command_graph, world.tick);
+
+        if world.tick.0.is_multiple_of(15) {
+            for &team in &teams {
+                let responders: Vec<Responder> = self
+                    .game_squads
+                    .squads(team)
+                    .flat_map(|s| s.members.iter())
+                    .filter_map(|m| {
+                        let agent = m.agent?;
+                        let &(position, on_foot, _) = self.agent_positions.get(&agent)?;
+                        Some(Responder {
+                            member: m.member,
+                            role: self
+                                .role_overrides
+                                .get(&agent.index())
+                                .copied()
+                                .unwrap_or(AgentRole::Rifleman),
+                            position,
+                            driver_with_free_seat: !on_foot,
+                            busy_cost: 0.0,
+                        })
+                    })
+                    .collect();
+                let board = self.game_squads.requests_mut(team);
+                board.expire(now_s);
+                let _ = board.assign(&responders);
+            }
+        }
+    }
+
+    /// The position of the open request the bot driven by `agent` claimed.
+    fn claimed_request_goal(&self, agent: AgentId) -> Option<Vec3> {
+        let (team, member) = self.game_squads.member_of_agent(agent)?;
+        self.game_squads
+            .requests(team)?
+            .claim_of(member.member)
+            .map(|r| r.position)
+    }
+
+    /// A bot in a game squad asks its team for a medic (health below 50 % with no friendly medic within 15 m).
+    fn post_bot_request(
+        &mut self,
+        agent: AgentId,
+        my_pos: Vec3,
+        health_ratio: f32,
+        on_foot: bool,
+        now_s: f32,
+    ) {
+        let Some((team, member)) = self.game_squads.member_of_agent(agent) else {
+            return;
+        };
+        let medic_near = self.agent_positions.iter().any(|(&other, &(pos, _, fac))| {
+            other != agent
+                && fac == team
+                && pos.distance(my_pos) <= 15.0
+                && self.role_overrides.get(&other.index()) == Some(&AgentRole::Medic)
+        });
+        let need = bot_request_need(&BotNeeds {
+            health_ratio,
+            medic_near,
+            ammo_ratio: 1.0,
+            vehicle_health_ratio: None,
+            objective_distance_m: 0.0,
+            in_vehicle: !on_foot,
+            ride_available: false,
+        });
+        if let Some(kind) = need {
+            self.game_squads
+                .requests_mut(team)
+                .post(member.member, kind, my_pos, None, now_s);
         }
     }
 
@@ -957,6 +1138,20 @@ impl AgentController for TacticalAgentManager {
             .health
             .get(agent.entity_id)
             .map_or(1.0, |h| (h.current / h.max.max(1.0)).clamp(0.0, 1.0));
+
+        // Game squads: this agent's position for the request board, and its own requests.
+        let on_foot = domain == LocomotionDomain::Foot;
+        self.agent_positions
+            .insert(agent.agent_id, (my_pos, on_foot, my_faction));
+        let squad_order = self
+            .game_squads
+            .squad_of_agent(agent.agent_id)
+            .and_then(|s| s.order.map(|o| (o.position, s.leash_radius_m)));
+        let claimed_goal = self.claimed_request_goal(agent.agent_id);
+        if world.tick.0.is_multiple_of(30) {
+            let now_s = world.tick.0 as f32 * world.dt_seconds;
+            self.post_bot_request(agent.agent_id, my_pos, health_ratio, on_foot, now_s);
+        }
 
         // Ensure agent is attached to its assigned squad CommandNode (if any).
         if self.command_graph.node_for_agent(agent.agent_id).is_none()
@@ -1201,6 +1396,11 @@ impl AgentController for TacticalAgentManager {
                 }
         });
 
+        // A game squad's order pulls harder the farther the member is outside the order area (the leash).
+        let order_score = squad_order.map_or(order_score, |(pos, radius)| {
+            order_score * (leash_factor(my_pos.distance(pos), radius) / 0.6).min(1.8)
+        });
+
         let investigate_score = match primary {
             Some(p) if !p.currently_visible && p.confidence > 0.2 => {
                 (0.75 + 0.40 * readiness) * 0.55 * p.confidence
@@ -1262,7 +1462,12 @@ impl AgentController for TacticalAgentManager {
             world,
             &mut intents,
         )
-        .map(|(pos, _)| pos);
+        .map(|(pos, _)| pos)
+        .or_else(|| {
+            // A claimed request is answered when no threat is in sight and the bot is not badly hurt.
+            claimed_goal
+                .filter(|_| health_ratio > 0.35 && !primary.is_some_and(|p| p.currently_visible))
+        });
 
         // Aim & Engagement channels using human-like Aimer (reaction delay, slew-rate, lead, jitter)
         // and WeaponTracker (ammo, reload-in-cover, ROE).

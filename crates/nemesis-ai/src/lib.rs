@@ -7,6 +7,7 @@ pub mod combat;
 pub mod command;
 pub mod decision;
 pub mod domains;
+pub mod game_squad;
 pub mod influence;
 pub mod learning;
 pub mod legs;
@@ -30,6 +31,12 @@ pub use domains::{
     AgentRole, FixedWingState, drive_fixed_wing, drive_naval_craft, drive_rotary_wing,
     evaluate_kit_support, evaluate_parachute_drop,
 };
+pub use game_squad::{
+    BotNeeds, ClaimOutcome, ComplianceTracker, FollowerChoice, FollowerSituation, GameSquad,
+    GameSquadConfig, GameSquads, MemberId, MemberObservation, OrderKind, OrderSource, OrderVerdict,
+    PlannedMission, RequestBoard, RequestId, RequestKind, Responder, SquadAction, SquadMember,
+    SquadOrder, SyncResult, TeamRequest, bot_request_need, leash_factor, weigh_follower,
+};
 pub use influence::InfluenceMap2D;
 pub use learning::{
     MemoryError, OpponentModel, PerchRecord, StuckEscapeRecord, TacticalBandit, TacticalMemory,
@@ -48,7 +55,7 @@ pub use spread::{
     assign_lane, distance_to_polyline, point_along, route_overlap,
 };
 pub use squad::{CoverQuery, CoverReservationTable, SquadPolicy, SquadRole};
-pub use strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective};
+pub use strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective, rank_zones};
 pub use telemetry::{
     AgentTraceEvent, DebugDrawBuffer, DebugLine, DebugSphere, TelemetryLog, TelemetryMask,
 };

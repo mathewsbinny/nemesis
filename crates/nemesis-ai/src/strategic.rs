@@ -156,35 +156,7 @@ impl StrategicCommanderPolicy {
             return Vec::new();
         }
 
-        // Score and sort objectives deterministically (highest priority first, tie-break by ZoneId).
-        let mut scored: Vec<(ZoneObjective, f32)> = objectives
-            .iter()
-            .copied()
-            .map(|z| {
-                let threat = influence.sample_threat(z.position);
-                let learned_pressure =
-                    opponent_model.map_or(0.0, |m| m.expected_pressure(z.zone_id));
-                let ownership_weight = match z.owner {
-                    Some(owner) if owner == cmd.faction => {
-                        if z.contested || threat > 0.3 || learned_pressure > 0.5 {
-                            1.15 // Defend threatened or historically targeted friendly zone
-                        } else {
-                            0.25 // Secure friendly zone
-                        }
-                    }
-                    None => 1.0,    // Neutral zone
-                    Some(_) => 0.9, // Enemy-held zone
-                };
-                let score =
-                    z.strategic_value * ownership_weight + threat * 0.2 + learned_pressure * 0.3;
-                (z, score)
-            })
-            .collect();
-
-        scored.sort_by(|a, b| {
-            b.1.total_cmp(&a.1)
-                .then_with(|| a.0.zone_id.cmp(&b.0.zone_id))
-        });
+        let scored = rank_zones(cmd.faction, objectives, influence, opponent_model);
 
         let delivery_tick = Tick(current_tick.0 + self.comms_latency_ticks);
         let mut issued = Vec::new();
@@ -230,4 +202,43 @@ impl StrategicCommanderPolicy {
             graph,
         )
     }
+}
+
+/// Scores `objectives` for `faction` (ownership, strategic value, contested state, theatre threat influence and the
+/// optional `OpponentModel`'s pressure history) and sorts them, highest priority first, ties by `ZoneId`. The
+/// theatre commander deals its subordinates over this list in order; game squads (`crate::game_squad`) use the
+/// same ranking, so both see one team plan.
+pub fn rank_zones(
+    faction: FactionId,
+    objectives: &[ZoneObjective],
+    influence: &InfluenceMap2D,
+    opponent_model: Option<&OpponentModel>,
+) -> Vec<(ZoneObjective, f32)> {
+    let mut scored: Vec<(ZoneObjective, f32)> = objectives
+        .iter()
+        .copied()
+        .map(|z| {
+            let threat = influence.sample_threat(z.position);
+            let learned_pressure = opponent_model.map_or(0.0, |m| m.expected_pressure(z.zone_id));
+            let ownership_weight = match z.owner {
+                Some(owner) if owner == faction => {
+                    if z.contested || threat > 0.3 || learned_pressure > 0.5 {
+                        1.15 // Defend threatened or historically targeted friendly zone
+                    } else {
+                        0.25 // Secure friendly zone
+                    }
+                }
+                None => 1.0,    // Neutral zone
+                Some(_) => 0.9, // Enemy-held zone
+            };
+            let score =
+                z.strategic_value * ownership_weight + threat * 0.2 + learned_pressure * 0.3;
+            (z, score)
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| a.0.zone_id.cmp(&b.0.zone_id))
+    });
+    scored
 }

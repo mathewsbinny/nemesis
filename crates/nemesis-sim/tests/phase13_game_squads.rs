@@ -1,0 +1,541 @@
+//! Phase 13 (round BOT-SQ1): game squads in headless scenarios. A scripted host stands in for the game: it keeps
+//! each player's team, squad and leader flag, applies the squad actions nemesis asks for (join, make leader),
+//! echoes bot leaders' orders back as the game would show them, and plays a human leader who orders their squad.
+//!
+//! Assertions follow the live cells of the design (_rounds/bot-11-12, section 4): every bot in a squad with a
+//! leader, bot leaders ordering, members inside the order area, a human order moving the squad, one claim per
+//! request, four teams, and identical replays.
+
+#![allow(clippy::expect_used)]
+
+use std::collections::BTreeMap;
+
+use nemesis_ai::{
+    AgentRole, GameSquadConfig, MemberId, MemberObservation, OrderKind, OrderSource, OrderVerdict,
+    SensorConfig, SquadAction, TacticalAgentManager, TelemetryMask, ZoneObjective,
+};
+use nemesis_core::{NemesisRuntime, RuntimeConfig, WorkBudget};
+use nemesis_proto::{
+    Aabb, AgentId, EntityId, FactionId, LocomotionDomain, Tick, Vec3, WorldSeed, ZoneId,
+};
+use nemesis_sim::SimArena;
+
+const DT: f32 = 1.0 / 30.0;
+const POLL_TICKS: u64 = 30;
+
+#[derive(Copy, Clone, Debug)]
+struct Player {
+    team: u16,
+    squad: Option<u8>,
+    leader: bool,
+    human: bool,
+}
+
+/// The scripted host: the game's squad fields per player, and what it saw nemesis ask for.
+#[derive(Default)]
+struct FakeGame {
+    players: BTreeMap<u32, Player>,
+    orders_placed: Vec<(u16, u8, ZoneId)>,
+    order_seq: u32,
+    joins: u32,
+    leaders_made: u32,
+}
+
+impl FakeGame {
+    fn observations(&self) -> Vec<MemberObservation> {
+        self.players
+            .iter()
+            .map(|(&id, p)| MemberObservation {
+                member: MemberId(id),
+                team: FactionId(p.team),
+                squad: p.squad,
+                is_leader: p.leader,
+                human: p.human,
+                agent: (!p.human).then(|| AgentId::new(id, 0)),
+            })
+            .collect()
+    }
+
+    fn apply(&mut self, actions: &[SquadAction]) {
+        for a in actions {
+            match *a {
+                SquadAction::Join { member, squad, .. } => {
+                    if let Some(p) = self.players.get_mut(&member.0) {
+                        p.squad = Some(squad);
+                        p.leader = false;
+                        self.joins += 1;
+                    }
+                }
+                SquadAction::MakeLeader {
+                    member,
+                    team,
+                    squad,
+                } => {
+                    for p in self.players.values_mut() {
+                        if p.team == team.0 && p.squad == Some(squad) {
+                            p.leader = false;
+                        }
+                    }
+                    if let Some(p) = self.players.get_mut(&member.0) {
+                        p.leader = true;
+                        self.leaders_made += 1;
+                    }
+                }
+                SquadAction::PlaceOrder {
+                    team, squad, zone, ..
+                } => {
+                    self.orders_placed.push((team.0, squad, zone));
+                }
+            }
+        }
+    }
+
+    /// One poll: the squads go to nemesis, its actions come back into the game, and bot leaders' orders are echoed
+    /// the way the game shows them (the newest member order).
+    fn poll(&mut self, manager: &mut TacticalAgentManager, tick: u64) {
+        let now_s = tick as f32 * DT;
+        let obs = self.observations();
+        let actions = manager.sync_game_squads(&obs, now_s);
+        self.apply(&actions);
+        let placed = manager.take_squad_actions();
+        for a in &placed {
+            if let SquadAction::PlaceOrder {
+                leader,
+                team,
+                squad,
+                zone,
+                position,
+                kind,
+            } = *a
+            {
+                // The game takes an order only from the squad's current leader.
+                let leads = self
+                    .players
+                    .get(&leader.0)
+                    .is_some_and(|p| p.leader && p.squad == Some(squad));
+                if !leads {
+                    continue;
+                }
+                self.order_seq += 1;
+                let v = manager.game_squads_mut().observe_order(
+                    team,
+                    squad,
+                    leader,
+                    zone,
+                    position,
+                    kind,
+                    self.order_seq,
+                    now_s,
+                );
+                assert_eq!(
+                    v,
+                    OrderVerdict::Accepted,
+                    "a bot leader's own order echoes back"
+                );
+            }
+        }
+        self.apply(&placed);
+    }
+}
+
+fn manager(bounds: Aabb, leash_m: f32) -> TacticalAgentManager {
+    let mut m = TacticalAgentManager::new(
+        bounds,
+        1.0,
+        0.5,
+        1.0,
+        SensorConfig::default(),
+        TelemetryMask::NONE,
+    );
+    m.game_squads_mut().config_mut().default_leash_m = leash_m;
+    m
+}
+
+fn zone(id: u32, x: f32, y: f32) -> ZoneObjective {
+    ZoneObjective {
+        zone_id: ZoneId(id),
+        position: Vec3::new(x, y, 1.0),
+        owner: None,
+        strategic_value: 1.0,
+        contested: false,
+    }
+}
+
+fn run(
+    arena: &mut SimArena,
+    runtime: &mut NemesisRuntime,
+    manager: &mut TacticalAgentManager,
+    game: &mut FakeGame,
+    from: u64,
+    to: u64,
+) -> u64 {
+    let mut hash = 0;
+    for t in from..=to {
+        let input = arena.build_step_input(Tick(t));
+        let out = runtime.step(&input, manager);
+        arena.apply_step_output(&out);
+        hash = out.state_hash;
+        if t % POLL_TICKS == 0 {
+            game.poll(manager, t);
+        }
+    }
+    hash
+}
+
+fn runtime(seed: u64) -> NemesisRuntime {
+    NemesisRuntime::new(RuntimeConfig {
+        seed: WorldSeed(seed),
+        replan_budget: WorkBudget {
+            max_items_per_tick: 64,
+        },
+        ..RuntimeConfig::default()
+    })
+}
+
+/// The share of `team`'s bots standing inside their squad order's area.
+fn follow_share(
+    arena: &SimArena,
+    manager: &TacticalAgentManager,
+    game: &FakeGame,
+    team: u16,
+) -> f32 {
+    let mut inside = 0;
+    let mut total = 0;
+    for (&id, p) in &game.players {
+        if p.human || p.team != team {
+            continue;
+        }
+        let Some(s) = manager.game_squads().squad_of(MemberId(id)) else {
+            continue;
+        };
+        let Some(o) = s.order else { continue };
+        let Some(e) = arena.entity(EntityId::new(id, 0)) else {
+            continue;
+        };
+        total += 1;
+        let d = Vec3::new(
+            e.transform.position.x - o.position.x,
+            e.transform.position.y - o.position.y,
+            0.0,
+        );
+        if d.length() <= s.leash_radius_m {
+            inside += 1;
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        inside as f32 / total as f32
+    }
+}
+
+#[test]
+fn bots_form_squads_get_leaders_and_spread_over_the_plan_instead_of_the_first_flag() {
+    let bounds = Aabb::new(Vec3::new(-80.0, -80.0, 0.0), Vec3::new(80.0, 80.0, 5.0));
+    let mut arena = SimArena::new(bounds, DT);
+    let mut game = FakeGame::default();
+    for i in 0..8u32 {
+        arena.spawn_entity(
+            FactionId(1),
+            LocomotionDomain::Foot,
+            Vec3::new(-60.0, (i as f32 - 3.5) * 3.0, 1.0),
+            100.0,
+            true,
+        );
+        game.players.insert(
+            i,
+            Player {
+                team: 1,
+                squad: None,
+                leader: false,
+                human: false,
+            },
+        );
+    }
+    let mut m = manager(bounds, 12.0);
+    m.upsert_zone_objective(zone(1, -20.0, 40.0));
+    m.upsert_zone_objective(zone(2, -20.0, -40.0));
+    let mut rt = runtime(1301);
+
+    run(&mut arena, &mut rt, &mut m, &mut game, 1, 90);
+    // CMD-SQUAD: every bot is in a squad of at most four, every squad has one leader.
+    assert!(game.players.values().all(|p| p.squad.is_some()));
+    let mut per_squad: BTreeMap<u8, (u32, u32)> = BTreeMap::new();
+    for p in game.players.values() {
+        let e = per_squad.entry(p.squad.unwrap_or(99)).or_default();
+        e.0 += 1;
+        e.1 += u32::from(p.leader);
+    }
+    assert_eq!(per_squad.len(), 2);
+    assert!(
+        per_squad.values().all(|&(n, l)| n == 4 && l == 1),
+        "{per_squad:?}"
+    );
+    let cmd = m
+        .game_squads()
+        .commander(FactionId(1))
+        .expect("team 1 commander");
+    let subs = m.command_graph().node(cmd).map(|n| n.subordinates.len());
+    assert_eq!(subs, Some(2), "the squads are the commander's subordinates");
+
+    // CMD-BOTORDER: each bot leader placed an order, and the two squads took different flags.
+    run(&mut arena, &mut rt, &mut m, &mut game, 91, 180);
+    let ordered: std::collections::BTreeSet<u8> = game.orders_placed.iter().map(|o| o.1).collect();
+    assert_eq!(ordered.len(), 2);
+    let zones: std::collections::BTreeSet<ZoneId> = m
+        .game_squads()
+        .squads(FactionId(1))
+        .filter_map(|s| s.order.map(|o| o.zone))
+        .collect();
+    assert_eq!(
+        zones.len(),
+        2,
+        "squads spread over the plan, not all to one flag"
+    );
+    assert!(
+        m.game_squads()
+            .squads(FactionId(1))
+            .all(|s| s.order.is_some_and(|o| o.source == OrderSource::BotLeader))
+    );
+
+    // CMD-FOLLOW: after 40 s most members stand inside their order area.
+    run(&mut arena, &mut rt, &mut m, &mut game, 181, 1380);
+    let share = follow_share(&arena, &m, &game, 1);
+    assert!(share >= 0.6, "follow share {share}");
+}
+
+#[test]
+fn a_human_who_joins_takes_the_lead_and_their_order_moves_the_bots() {
+    let bounds = Aabb::new(Vec3::new(-80.0, -80.0, 0.0), Vec3::new(80.0, 80.0, 5.0));
+    let mut arena = SimArena::new(bounds, DT);
+    let mut game = FakeGame::default();
+    for i in 0..3u32 {
+        arena.spawn_entity(
+            FactionId(1),
+            LocomotionDomain::Foot,
+            Vec3::new(-50.0, i as f32 * 3.0, 1.0),
+            100.0,
+            true,
+        );
+        game.players.insert(
+            i,
+            Player {
+                team: 1,
+                squad: Some(0),
+                leader: i == 0,
+                human: false,
+            },
+        );
+    }
+    // The human (not autonomous), already in the squad.
+    arena.spawn_entity(
+        FactionId(1),
+        LocomotionDomain::Foot,
+        Vec3::new(-52.0, 0.0, 1.0),
+        100.0,
+        false,
+    );
+    game.players.insert(
+        3,
+        Player {
+            team: 1,
+            squad: Some(0),
+            leader: false,
+            human: true,
+        },
+    );
+    let mut m = manager(bounds, 12.0);
+    m.upsert_zone_objective(zone(1, 40.0, 40.0));
+    m.upsert_zone_objective(zone(2, 40.0, -40.0));
+    let mut rt = runtime(1302);
+
+    run(&mut arena, &mut rt, &mut m, &mut game, 1, 60);
+    // B2: the bot leader handed the lead to the human.
+    assert!(game.players[&3].leader);
+    assert!(!game.players[&0].leader);
+    let before = game.orders_placed.len();
+
+    // A bot (not the leader) cannot order the squad (B3); the human leader can.
+    let now = 60.0 * DT;
+    assert_eq!(
+        m.game_squads_mut().observe_order(
+            FactionId(1),
+            0,
+            MemberId(1),
+            ZoneId(1),
+            Vec3::new(40.0, 40.0, 1.0),
+            OrderKind::Attack,
+            900,
+            now
+        ),
+        OrderVerdict::NotLeader
+    );
+    assert_eq!(
+        m.game_squads_mut().observe_order(
+            FactionId(1),
+            0,
+            MemberId(3),
+            ZoneId(2),
+            Vec3::new(40.0, -40.0, 1.0),
+            OrderKind::Attack,
+            901,
+            now
+        ),
+        OrderVerdict::Accepted
+    );
+
+    // CMD-HUMANORDER: within 60 s the bots are inside the human's order area; no bot ordered for the human.
+    run(&mut arena, &mut rt, &mut m, &mut game, 61, 1860);
+    assert_eq!(
+        game.orders_placed.len(),
+        before,
+        "no bot places an order on a human leader's behalf"
+    );
+    let s = m.game_squads().squad(FactionId(1), 0).expect("squad");
+    assert_eq!(
+        s.order.map(|o| (o.zone, o.source)),
+        Some((ZoneId(2), OrderSource::HumanLeader))
+    );
+    let share = follow_share(&arena, &m, &game, 1);
+    assert!(share >= 0.6, "follow share {share}");
+}
+
+#[test]
+fn a_request_is_claimed_by_one_medic_who_goes_to_the_requester() {
+    let bounds = Aabb::new(Vec3::new(-60.0, -60.0, 0.0), Vec3::new(60.0, 60.0, 5.0));
+    let mut arena = SimArena::new(bounds, DT);
+    let mut game = FakeGame::default();
+    for (i, x) in [(0u32, -30.0f32), (1, -25.0), (2, 30.0)] {
+        arena.spawn_entity(
+            FactionId(1),
+            LocomotionDomain::Foot,
+            Vec3::new(x, 0.0, 1.0),
+            100.0,
+            true,
+        );
+        game.players.insert(
+            i,
+            Player {
+                team: 1,
+                squad: Some(0),
+                leader: i == 0,
+                human: false,
+            },
+        );
+    }
+    let mut m = manager(bounds, 30.0);
+    m.set_agent_role(1, AgentRole::Medic);
+    m.set_agent_role(2, AgentRole::Medic);
+    let mut rt = runtime(1303);
+    run(&mut arena, &mut rt, &mut m, &mut game, 1, 30);
+
+    // A human requester's call the host saw (or a bot's own), 20 m from the first medic, 40 m from the second.
+    let at = Vec3::new(-5.0, 0.0, 1.0);
+    let id = m.game_squads_mut().requests_mut(FactionId(1)).post(
+        MemberId(7),
+        nemesis_ai::RequestKind::Medic,
+        at,
+        None,
+        1.0,
+    );
+    run(&mut arena, &mut rt, &mut m, &mut game, 31, 60);
+    let board = m.game_squads().requests(FactionId(1)).expect("board");
+    assert_eq!(
+        board.get(id).and_then(|r| r.claimed_by),
+        Some(MemberId(1)),
+        "the nearer medic claims it"
+    );
+    assert_eq!(
+        board.open().filter(|r| r.claimed_by.is_some()).count(),
+        1,
+        "one claim"
+    );
+
+    let start = arena
+        .entity(EntityId::new(1, 0))
+        .map(|e| e.transform.position)
+        .expect("medic");
+    run(&mut arena, &mut rt, &mut m, &mut game, 61, 360);
+    let end = arena
+        .entity(EntityId::new(1, 0))
+        .map(|e| e.transform.position)
+        .expect("medic");
+    assert!(
+        end.distance(at) < start.distance(at) - 5.0,
+        "the medic answers: {start:?} -> {end:?}"
+    );
+    assert!(
+        m.game_squads()
+            .requests(FactionId(1))
+            .is_some_and(|b| b.claim_of(MemberId(2)).is_none())
+    );
+}
+
+fn four_team_run(seed: u64) -> (u64, FakeGame, TacticalAgentManager) {
+    let bounds = Aabb::new(Vec3::new(-80.0, -80.0, 0.0), Vec3::new(80.0, 80.0, 5.0));
+    let mut arena = SimArena::new(bounds, DT);
+    let mut game = FakeGame::default();
+    let corners = [(-60.0, -60.0), (60.0, -60.0), (-60.0, 60.0), (60.0, 60.0)];
+    for team in 1..=4u16 {
+        let (cx, cy) = corners[usize::from(team - 1)];
+        for k in 0..4u32 {
+            let id = u32::from(team - 1) * 4 + k;
+            arena.spawn_entity(
+                FactionId(team),
+                LocomotionDomain::Foot,
+                Vec3::new(cx + k as f32 * 2.0, cy, 1.0),
+                100.0,
+                true,
+            );
+            // Squad Deathmatch: the host puts everyone in squad 0 of their team; nemesis picks the leaders.
+            game.players.insert(
+                id,
+                Player {
+                    team,
+                    squad: Some(0),
+                    leader: false,
+                    human: false,
+                },
+            );
+        }
+    }
+    let mut m = manager(bounds, 15.0);
+    *m.game_squads_mut().config_mut() = GameSquadConfig {
+        default_leash_m: 15.0,
+        ..GameSquadConfig::default()
+    };
+    m.upsert_zone_objective(zone(1, 0.0, 0.0));
+    let mut rt = runtime(seed);
+    let hash = run(&mut arena, &mut rt, &mut m, &mut game, 1, 300);
+    (hash, game, m)
+}
+
+#[test]
+fn squad_deathmatch_runs_four_teams_with_a_commander_and_a_led_squad_each() {
+    let (_, game, m) = four_team_run(1304);
+    assert_eq!(m.game_squads().teams().count(), 4);
+    for team in 1..=4u16 {
+        assert!(m.game_squads().commander(FactionId(team)).is_some());
+        let s = m.game_squads().squad(FactionId(team), 0).expect("squad 0");
+        assert_eq!(s.members.len(), 4);
+        assert!(s.leader.is_some());
+        assert!(s.order.is_some(), "team {team} has an order");
+        assert_eq!(
+            game.players
+                .values()
+                .filter(|p| p.team == team && p.leader)
+                .count(),
+            1
+        );
+    }
+    assert_eq!(game.joins, 0, "nobody was squadless");
+    assert_eq!(game.leaders_made, 4);
+}
+
+#[test]
+fn game_squad_runs_replay_identically() {
+    let (a, ga, _) = four_team_run(1305);
+    let (b, gb, _) = four_team_run(1305);
+    assert_eq!(a, b);
+    assert_eq!(ga.orders_placed, gb.orders_placed);
+}
