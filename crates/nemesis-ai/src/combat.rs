@@ -54,6 +54,9 @@ use crate::vehicle_use::{
     Emplacement, EmplacementBoard, GunSeeker, GunStep, RideDriverStep, ride_driver_step,
 };
 
+/// How fast a seated agent with nothing to fight sweeps its view (radians per second; a full turn in ~12.6 s).
+const SEATED_SWEEP_RAD_PER_S: f32 = 0.5;
+
 /// High-level tactical intentions arbitrated by Utility AI.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum TacticalIntent {
@@ -2382,6 +2385,11 @@ impl AgentController for TacticalAgentManager {
             intents.aim.aim_dir = st
                 .aimer
                 .look_toward(intents.locomotion.move_dir, world.dt_seconds);
+        } else if primary.is_none() && in_vehicle {
+            // Round BOT-16: a seated agent with nothing to fight sweeps its view. Live on MP_005 a seated bot saw a
+            // target in 2% of its samples against 15% on foot: it stared where it last looked, so its turret never
+            // found anyone.
+            intents.aim.aim_dir = st.aimer.sweep(SEATED_SWEEP_RAD_PER_S, world.dt_seconds);
         }
 
         // Layer 2 (Stuck Spots & Escapes): if near a known stuck spot or currently stuck,

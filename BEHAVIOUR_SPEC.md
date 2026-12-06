@@ -297,8 +297,12 @@ parameters for these systems, not as neural networks.
 - **Built:** seat path (board natively first, choose a seat, respect per-seat AI restrictions); seat takeover by a
   human is a host option; stationary guns are claimed, manned and left; rides (a bot far from its objective requests
   one, a friendly driver answers).
-- **Planned:** turret aim, passenger boarding of moving vehicles, vehicle choice, flying and sailing, combined arms
-  (when to take, crew and leave each vehicle, escorts, bail-out).
+- **Built (round BOT-16):** a seated agent with nothing to fight sweeps a level view at 0.5 rad/s
+  (`Aimer::sweep`), as a player in a turret scans; it sees only what passes through its view cone. On MP_005 a
+  seated bot saw a target in 2% of its samples against 15% on foot, because it stared where it last looked. The
+  host turns the agent's aim into the seat's turret rotors (battlefield-opfor `turret.rs`).
+- **Planned:** passenger boarding of moving vehicles, vehicle choice, flying and sailing, combined arms (when to
+  take, crew and leave each vehicle, escorts, bail-out).
 
 ---
 

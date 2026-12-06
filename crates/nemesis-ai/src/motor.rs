@@ -276,6 +276,17 @@ impl Aimer {
         self.slew_toward(desired_dir, dt_seconds)
     }
 
+    /// Sweeps a level look around (round BOT-16): a seated gunner or passenger with nothing to fight turns its view
+    /// at `rate_rad_per_sec`, as a player in a turret scans, instead of staring where it last looked. It sees only
+    /// what passes through its view cone, so it is never omniscient.
+    pub fn sweep(&mut self, rate_rad_per_sec: f32, dt_seconds: f32) -> Vec3 {
+        self.tracked_target = None;
+        let yaw =
+            self.current_aim.y.atan2(self.current_aim.x) + rate_rad_per_sec * dt_seconds.max(0.0);
+        self.current_aim = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+        self.current_aim
+    }
+
     /// Tracks a hostile target with ballistic leading, slew-rate smoothing, reaction delay,
     /// and suppression-scaled RNG jitter. Returns `(smoothed_aim_dir, ready_to_fire)`.
     #[allow(clippy::too_many_arguments)]
@@ -887,5 +898,16 @@ mod tests {
                 .projectile_speed_mps;
             assert!((300.0..=600.0).contains(&v), "{s}: {v}");
         }
+    }
+
+    #[test]
+    fn a_seated_sweep_turns_the_view_level_at_its_rate() {
+        let mut a = Aimer::new(SkillTier::Regular.profile());
+        let mut d = Vec3::ZERO;
+        for _ in 0..30 {
+            d = a.sweep(0.5, 1.0 / 30.0);
+        }
+        assert!((d.y.atan2(d.x) - 0.5).abs() < 1e-3, "{d:?}");
+        assert!(d.z.abs() < 1e-6);
     }
 }
