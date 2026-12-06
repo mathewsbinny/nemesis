@@ -38,6 +38,8 @@ pub struct EngagementChannel {
     pub fire_primary: bool,
     pub fire_secondary: bool,
     pub reload: bool,
+    /// Aim down the sights (round BOT-40).
+    pub zoom: bool,
     pub interact: bool,
     pub use_gadget: bool,
     pub throw_ordnance: bool,
@@ -79,6 +81,9 @@ impl AgentIntents {
         }
         if self.engagement.reload {
             actions |= ActionFlags::RELOAD.0;
+        }
+        if self.engagement.zoom {
+            actions |= ActionFlags::ZOOM.0;
         }
         if self.engagement.interact {
             actions |= ActionFlags::INTERACT.0;

@@ -24,7 +24,10 @@ pub mod vehicle_use;
 pub mod vehicles;
 
 pub use channels::{AgentIntents, AimChannel, EngagementChannel, IntentChannel, LocomotionChannel};
-pub use combat::{NavAgentStatus, TacticalAgentManager, TacticalIntent, find_cover_position};
+pub use combat::{
+    LIMITED_AMMO_FIRE_M, NavAgentStatus, QUIET_RELOAD_S, TacticalAgentManager, TacticalIntent,
+    ZOOM_MIN_M, ZOOM_SETTLE_S, find_cover_position,
+};
 pub use command::{
     CommandGraph, CommandNode, MissionType, Order, OrderProgress, OrderRequest, Report, ReportKind,
     RulesOfEngagement, SituationPicture, SubordinateStatus,
@@ -57,9 +60,10 @@ pub use learning::{
 };
 pub use legs::{LegAgent, LegExecutor, LegPhase, LegStats, LegStatus, LegTuning, vehicle_axes};
 pub use motor::{
-    AgentPerformanceProfile, Aimer, HUMAN_MAX_TURN_RATE_RAD_PER_SEC, HUMAN_MIN_AIM_SPREAD_RAD,
-    HUMAN_MIN_REACTION_TICKS, MAX_EFFECTIVE_SKILL, MAX_MATCH_FORM_ABS, MAX_MOMENTUM_ABS,
-    MIN_EFFECTIVE_SKILL, SkillProfile, SkillTier, WeaponTracker,
+    AgentPerformanceProfile, Aimer, BODY_AIM_HEIGHT_M, EYE_HEIGHT_M,
+    HUMAN_MAX_TURN_RATE_RAD_PER_SEC, HUMAN_MIN_AIM_SPREAD_RAD, HUMAN_MIN_REACTION_TICKS,
+    MAX_EFFECTIVE_SKILL, MAX_MATCH_FORM_ABS, MAX_MOMENTUM_ABS, MIN_EFFECTIVE_SKILL, SkillProfile,
+    SkillTier, TACTICAL_RELOAD_SHARE, WeaponReading, WeaponTracker, posture_index,
 };
 pub use perception::{
     BeliefState, ContactRecord, ContactSource, Detection, DetectionConfig, PerceptionContext,

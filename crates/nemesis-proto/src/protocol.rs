@@ -94,6 +94,8 @@ impl ActionFlags {
     pub const RESUPPLY: Self = Self(1 << 12);
     pub const SPOT_TARGET: Self = Self(1 << 13);
     pub const DEPLOY_CHUTE: Self = Self(1 << 14);
+    /// Aim down the sights (round BOT-40): held while engaging past close range; hip fire spreads too wide there.
+    pub const ZOOM: Self = Self(1 << 15);
 
     #[inline]
     pub const fn contains(self, other: Self) -> bool {

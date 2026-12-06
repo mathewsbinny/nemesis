@@ -101,7 +101,9 @@ impl AgentPerformanceProfile {
             .min(HUMAN_MAX_TURN_RATE_RAD_PER_SEC);
         let aim_spread_rad =
             (0.095 - t * (0.095 - HUMAN_MIN_AIM_SPREAD_RAD)).max(HUMAN_MIN_AIM_SPREAD_RAD);
-        let projectile_speed_mps = 115.0 + t * 85.0;
+        // The speed the bot leads with (round BOT-40): infantry bullets fly 300 - 600 m/s; a weaker bot assumes a
+        // slower one and over-leads a moving target (the old 115 - 200 m/s led two to four times too far).
+        let projectile_speed_mps = 320.0 + t * 160.0;
         let fire_cone_cos = 0.93 + t * 0.045;
 
         SkillProfile {
@@ -172,28 +174,28 @@ impl SkillTier {
                 reaction_delay_ticks: 12,       // 400 ms at 30 Hz
                 max_turn_rate_rad_per_sec: 3.5, // ~200 deg/s
                 aim_spread_rad: 0.08,
-                projectile_speed_mps: 120.0,
+                projectile_speed_mps: 320.0,
                 fire_cone_cos: 0.94,
             },
             Self::Regular => SkillProfile {
                 reaction_delay_ticks: 9,        // 300 ms at 30 Hz
                 max_turn_rate_rad_per_sec: 4.8, // ~275 deg/s
                 aim_spread_rad: 0.055,
-                projectile_speed_mps: 150.0,
+                projectile_speed_mps: 380.0,
                 fire_cone_cos: 0.955,
             },
             Self::Veteran => SkillProfile {
                 reaction_delay_ticks: 7,        // 233 ms at 30 Hz
                 max_turn_rate_rad_per_sec: 5.8, // ~332 deg/s
                 aim_spread_rad: 0.036,
-                projectile_speed_mps: 180.0,
+                projectile_speed_mps: 430.0,
                 fire_cone_cos: 0.968,
             },
             Self::Elite => SkillProfile {
                 reaction_delay_ticks: HUMAN_MIN_REACTION_TICKS, // 200 ms hard floor
                 max_turn_rate_rad_per_sec: HUMAN_MAX_TURN_RATE_RAD_PER_SEC, // ~372 deg/s hard cap
                 aim_spread_rad: HUMAN_MIN_AIM_SPREAD_RAD,       // ~1.43 deg hard floor
-                projectile_speed_mps: 200.0,
+                projectile_speed_mps: 480.0,
                 fire_cone_cos: 0.975,
             },
         }
@@ -352,6 +354,65 @@ impl Aimer {
     }
 }
 
+/// Eye height above the soldier's feet (the host's position) by posture: standing, crouched, prone (round BOT-40).
+pub const EYE_HEIGHT_M: [f32; 3] = [1.6, 1.0, 0.35];
+/// Where a bot aims on a soldier, above its feet, by posture: the chest when standing, the upper body crouched, the
+/// back when prone (round BOT-40). Aiming along the feet-to-feet line put every shot at the shooter's eye height
+/// over the target's feet: the head of a standing soldier, above a crouched or prone one.
+pub const BODY_AIM_HEIGHT_M: [f32; 3] = [1.2, 0.8, 0.25];
+
+/// Posture index into [`EYE_HEIGHT_M`] / [`BODY_AIM_HEIGHT_M`]: 0 standing, 1 crouched, 2 prone.
+#[must_use]
+pub const fn posture_index(crouched: bool, prone: bool) -> usize {
+    if prone {
+        2
+    } else if crouched {
+        1
+    } else {
+        0
+    }
+}
+
+/// The game's own ammunition for a bot's weapon in hand (round BOT-40), read by the host each step.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub struct WeaponReading {
+    /// Rounds in the magazine.
+    pub in_mag: u32,
+    /// Rounds a full magazine holds.
+    pub capacity: u32,
+    /// Rounds left outside the magazine.
+    pub reserve: u32,
+    /// Magazines the weapon carries when full (with the one loaded).
+    pub magazines: u32,
+    /// The weapon never runs out (BF1943's infantry weapons, `NumberOfMagazines` -1).
+    pub infinite: bool,
+}
+
+impl WeaponReading {
+    /// The share of a full load left, `0..=1` (DICE's own low-ammo test, 0x696A60: magazine plus reserve over
+    /// capacity times magazines); 1 for a weapon that never runs out.
+    #[must_use]
+    pub fn ammo_ratio(&self) -> f32 {
+        if self.infinite {
+            return 1.0;
+        }
+        let full = self.capacity.saturating_mul(self.magazines);
+        if full == 0 {
+            return 1.0;
+        }
+        ((self.in_mag + self.reserve) as f32 / full as f32).clamp(0.0, 1.0)
+    }
+
+    /// Nothing to fire and nothing to load.
+    #[must_use]
+    pub const fn dry(&self) -> bool {
+        !self.infinite && self.in_mag == 0 && self.reserve == 0
+    }
+}
+
+/// A magazine at or below this share of its capacity is reloaded when no enemy is in sight (round BOT-40).
+pub const TACTICAL_RELOAD_SHARE: f32 = 0.4;
+
 /// Tracks per-agent magazine ammo, reload timer, controlled burst/recoil pauses, and suppression.
 #[derive(Copy, Clone, Debug)]
 pub struct WeaponTracker {
@@ -368,6 +429,9 @@ pub struct WeaponTracker {
     pub burst_pause_ticks: u32,
     /// Suppression pressure in `[0.0, 1.0]` (increases spread and cover desire).
     pub suppression: f32,
+    /// The game's reading of the weapon in hand, when the host supplies one (round BOT-40): the magazine and the
+    /// reload follow the game, not the default ten-round model.
+    pub game: Option<WeaponReading>,
 }
 
 impl Default for WeaponTracker {
@@ -383,6 +447,7 @@ impl Default for WeaponTracker {
             shots_in_burst: 0,
             burst_pause_ticks: 6,
             suppression: 0.0,
+            game: None,
         }
     }
 }
@@ -393,7 +458,7 @@ impl WeaponTracker {
         self.suppression = (self.suppression - 0.02).max(0.0);
         if self.reload_ticks_remaining > 0 {
             self.reload_ticks_remaining -= 1;
-            if self.reload_ticks_remaining == 0 {
+            if self.reload_ticks_remaining == 0 && self.game.is_none() {
                 self.ammo_in_mag = self.mag_capacity;
             }
         }
@@ -410,11 +475,48 @@ impl WeaponTracker {
 
     #[inline]
     pub const fn needs_reload(&self) -> bool {
-        self.ammo_in_mag == 0 && self.reload_ticks_remaining == 0
+        self.ammo_in_mag == 0 && self.reload_ticks_remaining == 0 && self.can_load()
+    }
+
+    /// Whether there is anything to load (always without a game reading: the default model never runs dry).
+    #[inline]
+    pub const fn can_load(&self) -> bool {
+        match self.game {
+            Some(g) => g.infinite || g.reserve > 0,
+            None => true,
+        }
+    }
+
+    /// Takes the game's reading of the weapon in hand (round BOT-40). The magazine is the game's; a reload this
+    /// tracker started ends when the game's magazine is full again (or on its timer, which only paces the presses).
+    pub fn sync(&mut self, r: WeaponReading) {
+        if r.capacity > 0 {
+            self.mag_capacity = r.capacity;
+            // The game's reload takes 2 - 3 s: press again only after that.
+            self.reload_duration_ticks = self.reload_duration_ticks.max(75);
+        }
+        self.ammo_in_mag = r.in_mag;
+        if self.reload_ticks_remaining > 0 && r.in_mag > 0 && r.in_mag >= self.mag_capacity {
+            self.reload_ticks_remaining = 0;
+        }
+        self.game = Some(r);
+    }
+
+    /// A magazine worth topping up while no enemy is in sight (only with a game reading: the default model has no
+    /// partial reload).
+    #[must_use]
+    pub fn wants_tactical_reload(&self) -> bool {
+        self.game.is_some()
+            && self.reload_ticks_remaining == 0
+            && self.can_load()
+            && (self.ammo_in_mag as f32) <= self.mag_capacity as f32 * TACTICAL_RELOAD_SHARE
     }
 
     pub fn start_reload(&mut self) {
-        if self.reload_ticks_remaining == 0 && self.ammo_in_mag < self.mag_capacity {
+        if self.reload_ticks_remaining == 0
+            && self.ammo_in_mag < self.mag_capacity
+            && self.can_load()
+        {
             self.reload_ticks_remaining = self.reload_duration_ticks;
         }
     }
@@ -695,5 +797,95 @@ mod tests {
         }
         assert!(!w.is_reloading());
         assert_eq!(w.ammo_in_mag, w.mag_capacity);
+    }
+
+    fn reading(in_mag: u32, reserve: u32, infinite: bool) -> WeaponReading {
+        WeaponReading {
+            in_mag,
+            capacity: 30,
+            reserve,
+            magazines: 4,
+            infinite,
+        }
+    }
+
+    /// Round BOT-40: with the game's reading the magazine is the game's, not the ten-round model's: an empty one
+    /// is reloaded only while there is something to load, and the model never refills it on its own timer.
+    #[test]
+    fn the_game_magazine_drives_reloads() {
+        let mut w = WeaponTracker::default();
+        w.sync(reading(0, 60, false));
+        assert_eq!(w.mag_capacity, 30);
+        assert!(w.needs_reload());
+        w.start_reload();
+        for _ in 0..w.reload_duration_ticks {
+            w.tick_decay();
+        }
+        assert_eq!(
+            w.ammo_in_mag, 0,
+            "the model does not refill a game magazine"
+        );
+        w.sync(reading(30, 30, false));
+        assert!(!w.is_reloading() && w.try_fire());
+
+        // Dry: nothing in the magazine and nothing to load.
+        let mut dry = WeaponTracker::default();
+        dry.sync(reading(0, 0, false));
+        assert!(!dry.needs_reload() && !dry.try_fire());
+        dry.start_reload();
+        assert!(!dry.is_reloading(), "nothing to load");
+        // BF1943's weapons never run dry.
+        let mut inf = WeaponTracker::default();
+        inf.sync(reading(0, 0, true));
+        assert!(inf.needs_reload());
+    }
+
+    /// Round BOT-40: a part-empty magazine is worth topping up (only with a game reading); a full one is not.
+    #[test]
+    fn tactical_reload_only_for_a_part_empty_game_magazine() {
+        let mut w = WeaponTracker {
+            ammo_in_mag: 2,
+            ..WeaponTracker::default()
+        };
+        assert!(
+            !w.wants_tactical_reload(),
+            "the default model has no partial reload"
+        );
+        w.sync(reading(12, 60, false));
+        assert!(w.wants_tactical_reload());
+        w.sync(reading(13, 60, false));
+        assert!(!w.wants_tactical_reload());
+        w.sync(reading(12, 0, false));
+        assert!(!w.wants_tactical_reload(), "nothing to load");
+    }
+
+    /// Round BOT-40: the load share follows DICE's low-ammo test; a weapon that never runs out is always full.
+    #[test]
+    fn ammo_ratio_is_magazine_plus_reserve_over_the_full_load() {
+        assert!((reading(30, 90, false).ammo_ratio() - 1.0).abs() < 1e-6);
+        assert!((reading(10, 20, false).ammo_ratio() - 0.25).abs() < 1e-6);
+        assert!(reading(0, 0, false).dry());
+        assert!((reading(0, 0, true).ammo_ratio() - 1.0).abs() < 1e-6);
+        assert!(!reading(0, 0, true).dry());
+    }
+
+    /// Round BOT-40: every tier leads with an infantry bullet's speed (300 - 600 m/s), never the old 115 - 200.
+    #[test]
+    fn lead_speeds_are_bullet_speeds() {
+        for t in [
+            SkillTier::Recruit,
+            SkillTier::Regular,
+            SkillTier::Veteran,
+            SkillTier::Elite,
+        ] {
+            let v = t.profile().projectile_speed_mps;
+            assert!((300.0..=600.0).contains(&v), "{t:?}: {v}");
+        }
+        for s in [0.0, 0.5, 1.0] {
+            let v = AgentPerformanceProfile::new(s, s, 0.0)
+                .to_skill_profile()
+                .projectile_speed_mps;
+            assert!((300.0..=600.0).contains(&v), "{s}: {v}");
+        }
     }
 }

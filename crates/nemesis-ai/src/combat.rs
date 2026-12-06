@@ -33,7 +33,10 @@ use crate::game_squad::{
 use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
 use crate::legs::{LegAgent, LegExecutor, LegPhase, LegStats};
-use crate::motor::{AgentPerformanceProfile, Aimer, SkillProfile, SkillTier, WeaponTracker};
+use crate::motor::{
+    AgentPerformanceProfile, Aimer, BODY_AIM_HEIGHT_M, EYE_HEIGHT_M, SkillProfile, SkillTier,
+    WeaponReading, WeaponTracker, posture_index,
+};
 use crate::perception::{
     BeliefState, ContactSource, PerceptionContext, SensorConfig, Stance, TargetCue,
 };
@@ -129,6 +132,10 @@ struct PerAgentState {
     perch: PerchState,
     lane: Option<(ApproachSlot, u32)>,
     jitter_seed: u64,
+    /// Aiming down the sights since this tick (round BOT-40).
+    zoom_since: Option<Tick>,
+    /// The last tick an enemy was in sight (round BOT-40: tactical reloads wait for a quiet moment).
+    last_threat_seen: Option<Tick>,
 }
 
 impl PerAgentState {
@@ -145,9 +152,22 @@ impl PerAgentState {
             perch: PerchState::default(),
             lane: None,
             jitter_seed: 0,
+            zoom_since: None,
+            last_threat_seen: None,
         }
     }
 }
+
+/// A bot aims down the sights at a visible enemy at least this far away (round BOT-40); closer it fires from the hip.
+pub const ZOOM_MIN_M: f32 = 12.0;
+/// Seconds from raising the sights to the first aimed shot (round BOT-40).
+pub const ZOOM_SETTLE_S: f32 = 0.3;
+/// A bot whose ammunition runs out holds fire at enemies farther than this (round BOT-40): live, its rounds past
+/// 80 m hit about 1 % of the time and its magazines were empty within minutes. Unlimited weapons (BF1943) and
+/// hosts without a weapon reading keep firing out to sight range.
+pub const LIMITED_AMMO_FIRE_M: f32 = 75.0;
+/// Seconds without an enemy in sight before a bot tops up a part-empty magazine (round BOT-40).
+pub const QUIET_RELOAD_S: f32 = 2.0;
 
 /// An agent's navigation state when a `NavWorld` is attached (tests, telemetry, the decision layers that build
 /// on it: vehicle choice, fire support).
@@ -198,6 +218,10 @@ pub struct TacticalAgentManager {
     skill_overrides: BTreeMap<u32, SkillTier>,
     performance_overrides: BTreeMap<u32, AgentPerformanceProfile>,
     role_overrides: BTreeMap<u32, AgentRole>,
+    /// The game's reading of each bot's weapon in hand, by agent index (round BOT-40; absent: the default model).
+    weapon_readings: BTreeMap<u32, WeaponReading>,
+    /// Each zone's owner as the host last reported it (round BOT-41): only a real change invalidates squad orders.
+    zone_owner_seen: BTreeMap<ZoneId, Option<FactionId>>,
     rtb_positions: BTreeMap<FactionId, Vec3>,
     command_graph: CommandGraph,
     squad_assignments: BTreeMap<u32, CommandNodeId>,
@@ -283,6 +307,8 @@ impl TacticalAgentManager {
             skill_overrides: BTreeMap::new(),
             performance_overrides: BTreeMap::new(),
             role_overrides: BTreeMap::new(),
+            weapon_readings: BTreeMap::new(),
+            zone_owner_seen: BTreeMap::new(),
             rtb_positions: BTreeMap::new(),
             command_graph: CommandGraph::new(),
             squad_assignments: BTreeMap::new(),
@@ -665,6 +691,20 @@ impl TacticalAgentManager {
         self.role_overrides.insert(agent_index, role);
     }
 
+    /// The game's reading of the bot's weapon in hand (round BOT-40), or `None` when the host cannot read it (the
+    /// default ten-round model then paces fire and reloads). Its magazine drives reloads, and its load the bot's
+    /// ammunition request.
+    pub fn set_weapon_reading(&mut self, agent_index: u32, reading: Option<WeaponReading>) {
+        match reading {
+            Some(r) => {
+                self.weapon_readings.insert(agent_index, r);
+            }
+            None => {
+                self.weapon_readings.remove(&agent_index);
+            }
+        }
+    }
+
     /// Sets the Return-to-Base (airfield/repair) position for `faction` fixed-wing aircraft.
     pub fn set_faction_rtb(&mut self, faction: FactionId, rtb_pos: Vec3) {
         self.rtb_positions.insert(faction, rtb_pos);
@@ -839,6 +879,12 @@ impl TacticalAgentManager {
                     }
                 }
                 nemesis_proto::WorldEvent::ZoneControlChanged { zone, owner } => {
+                    // A host may report every zone's owner every step (BOT-41: the bfo host did, so every squad
+                    // order was invalidated at every plan and the 20 s hysteresis never held). Only a real change
+                    // counts.
+                    if self.zone_owner_seen.insert(zone, owner) == Some(owner) {
+                        continue;
+                    }
                     self.game_squads.invalidate_zone(zone);
                     if let Some(z) = self.zone_objectives.get_mut(&zone) {
                         z.owner = owner;
@@ -1228,6 +1274,10 @@ impl TacticalAgentManager {
         let Some((team, member)) = self.game_squads.member_of_agent(agent) else {
             return;
         };
+        let ammo_ratio = self
+            .weapon_readings
+            .get(&agent.index())
+            .map_or(1.0, WeaponReading::ammo_ratio);
         let medic_near = self.agent_positions.iter().any(|(&other, &(pos, _, fac))| {
             other != agent
                 && fac == team
@@ -1237,7 +1287,7 @@ impl TacticalAgentManager {
         let need = bot_request_need(&BotNeeds {
             health_ratio,
             medic_near,
-            ammo_ratio: 1.0,
+            ammo_ratio,
             vehicle_health_ratio: None,
             objective_distance_m: objective.map_or(0.0, |o| o.distance(my_pos)),
             in_vehicle: !on_foot,
@@ -1492,8 +1542,11 @@ impl AgentController for TacticalAgentManager {
             .entry(agent.agent_id)
             .or_insert_with(|| PerAgentState::new(default_obj, skill_profile));
 
-        // Tick weapon cooldown, reload timer, and suppression decay.
+        // Tick weapon cooldown, reload timer, and suppression decay; then the game's own magazine (round BOT-40).
         st.weapon.tick_decay();
+        if let Some(&r) = self.weapon_readings.get(&agent.agent_id.index()) {
+            st.weapon.sync(r);
+        }
         for ev in world.events {
             match *ev {
                 nemesis_proto::WorldEvent::DamageTaken { victim, .. }
@@ -1778,7 +1831,17 @@ impl AgentController for TacticalAgentManager {
             RulesOfEngagement::HoldFire => false,
         };
 
-        if st.weapon.needs_reload() {
+        let threat_in_sight = primary.is_some_and(|p| p.currently_visible);
+        if threat_in_sight {
+            st.last_threat_seen = Some(world.tick);
+        }
+        let quiet_s = st.last_threat_seen.map_or(f32::MAX, |t| {
+            world.tick.0.saturating_sub(t.0) as f32 * world.dt_seconds
+        });
+        // Empty: reload. Part-empty with nobody in sight for a while: top up, as a player does (round BOT-40).
+        if st.weapon.needs_reload()
+            || (quiet_s >= QUIET_RELOAD_S && st.weapon.wants_tactical_reload())
+        {
             st.weapon.start_reload();
             intents.engagement.reload = true;
         }
@@ -1802,10 +1865,37 @@ impl AgentController for TacticalAgentManager {
             } else {
                 Vec3::ZERO
             };
+            // Aim from the eye at the body (round BOT-40), not along the feet-to-feet line. The target's posture
+            // counts only while it is seen.
+            let posture_of = |flags: EntityStateFlags| {
+                posture_index(
+                    flags.contains(EntityStateFlags::CROUCHED),
+                    flags.contains(EntityStateFlags::PRONE),
+                )
+            };
+            let me_flags = world
+                .components
+                .flags
+                .get(agent.entity_id)
+                .copied()
+                .unwrap_or(EntityStateFlags::NONE);
+            let target_posture = if threat.currently_visible {
+                world
+                    .components
+                    .flags
+                    .get(threat.entity_id)
+                    .copied()
+                    .map_or(0, posture_of)
+            } else {
+                0
+            };
+            let eye = my_pos + Vec3::new(0.0, 0.0, EYE_HEIGHT_M[posture_of(me_flags)]);
+            let aim_point =
+                threat.last_known_pos + Vec3::new(0.0, 0.0, BODY_AIM_HEIGHT_M[target_posture]);
             let (aim_dir, ready_to_fire) = st.aimer.track_target(
                 threat.entity_id,
-                my_pos,
-                threat.last_known_pos,
+                eye,
+                aim_point,
                 lead_vel,
                 world.tick,
                 world.dt_seconds,
@@ -1814,17 +1904,36 @@ impl AgentController for TacticalAgentManager {
             );
             intents.aim.aim_dir = aim_dir;
 
+            // Past close range a player aims down the sights before firing (round BOT-40): hip fire at 40 - 80 m
+            // scatters wider than any target. The sights take a moment to come up.
+            let zoom =
+                threat.currently_visible && my_pos.distance(threat.last_known_pos) >= ZOOM_MIN_M;
+            let zoom_ready = if zoom {
+                let since = *st.zoom_since.get_or_insert(world.tick);
+                world.tick.0.saturating_sub(since.0) as f32 * world.dt_seconds >= ZOOM_SETTLE_S
+            } else {
+                st.zoom_since = None;
+                true
+            };
+            intents.engagement.zoom = zoom;
+
             let suppress_order = matches!(
                 active_order.map(|o| o.mission),
                 Some(MissionType::SuppressArea { .. })
             );
+            let in_range = st.weapon.game.is_none_or(|g| g.infinite)
+                || my_pos.distance(threat.last_known_pos) <= LIMITED_AMMO_FIRE_M;
             if (threat.currently_visible || suppress_order || suppress_lost)
+                && in_range
                 && allowed_to_fire
                 && ready_to_fire
+                && zoom_ready
                 && st.weapon.try_fire()
             {
                 intents.engagement.fire_primary = true;
             }
+        } else {
+            st.zoom_since = None;
         }
 
         // Locomotion channel via composable Hierarchical Task tree (prioritizing kit support goal).

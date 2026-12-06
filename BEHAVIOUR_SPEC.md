@@ -105,6 +105,19 @@ human in that seat.
 
 - **Built:** target selection by threat; an aimer with spread and settle time that grow with concealment; first-shot
   handling; suppressive fire at lost contacts.
+- **Built — fire discipline (round BOT-40):**
+  - the aim line runs from the shooter's eye (1.6 / 1.0 / 0.35 m standing / crouched / prone) to the target's body
+    (1.2 / 0.8 / 0.25 m by the target's posture while it is seen), not from feet to feet;
+  - past 12 m the bot raises its sights (the `ZOOM` action) and fires only after 0.3 s with them raised; closer in it
+    fires from the hip;
+  - lead uses real bullet speeds (320 to 480 m/s by tier, not 115 to 200), so moving targets are not over-led;
+  - when the host reports the game's weapon state (`set_weapon_reading`: rounds in the magazine, reserve, capacity,
+    magazine count, unlimited), the game's magazine replaces the bot's own count: an empty magazine is reloaded, a dry
+    weapon holds fire, a magazine under 40 % is topped up after 2 s with no enemy in sight, and the ammunition ratio
+    reaches the bot's requests;
+  - with limited ammunition the bot does not fire past 75 m; with unlimited ammunition (or no report) the old range
+    rules hold;
+  - tests: `nemesis-sim` phase18.
 - **Planned — human-like aim:**
   - a reaction delay drawn from the bot's skill;
   - a flick that overshoots and settles;
@@ -162,7 +175,9 @@ tickets, time left, objective charges, flag counts).
 
 ### 8.1 Built
 - One theatre commander per team, above platoons (optional) and squads. It replans about once a second (game
-  squads every third of a second, with the squads' 20 s order hysteresis).
+  squads every third of a second, with the squads' 20 s order hysteresis). An objective owner report that does not
+  change the owner is ignored, so hosts that re-send every owner each step do not break the hysteresis (round
+  BOT-41; `nemesis-sim` phase13).
 - It scores every objective from:
   - strategic value;
   - ownership (threatened friendly objectives score highest, then neutral, then enemy-held; safe friendly objectives

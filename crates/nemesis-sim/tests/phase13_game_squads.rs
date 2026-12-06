@@ -543,3 +543,127 @@ fn game_squad_runs_replay_identically() {
     assert_eq!(a, b);
     assert_eq!(ga.orders_placed, gb.orders_placed);
 }
+
+/// Round BOT-41: a host that reports every zone's owner on every step (the bfo host did) must not break the order
+/// hysteresis. One squad, two flags whose values swap every second, so the plan wants the other flag every second:
+/// the squad's order changes at most once per hysteresis period, not every second. A real capture of the squad's
+/// flag still moves it at once.
+#[test]
+fn unchanged_zone_owner_reports_keep_the_order_hysteresis() {
+    let bounds = Aabb::new(Vec3::new(-80.0, -80.0, 0.0), Vec3::new(80.0, 80.0, 5.0));
+    let mut arena = SimArena::new(bounds, DT);
+    let mut game = FakeGame::default();
+    for i in 0..4u32 {
+        arena.spawn_entity(
+            FactionId(1),
+            LocomotionDomain::Foot,
+            Vec3::new(-60.0, (i as f32 - 1.5) * 3.0, 1.0),
+            100.0,
+            true,
+        );
+        game.players.insert(
+            i,
+            Player {
+                team: 1,
+                squad: None,
+                leader: false,
+                human: false,
+            },
+        );
+    }
+    let mut m = manager(bounds, 12.0);
+    let valued = |id: u32, y: f32, v: f32, owner: Option<FactionId>| ZoneObjective {
+        strategic_value: v,
+        owner,
+        ..zone(id, -20.0, y)
+    };
+    m.upsert_zone_objective(valued(1, 40.0, 1.5, None));
+    m.upsert_zone_objective(valued(2, -40.0, 1.0, None));
+    let mut rt = runtime(1306);
+    let hysteresis_s = m.game_squads().config().hysteresis_s;
+    run(&mut arena, &mut rt, &mut m, &mut game, 1, 90);
+
+    let order_zone = |m: &TacticalAgentManager| {
+        m.game_squads()
+            .squad(FactionId(1), 0)
+            .and_then(|s| s.order)
+            .map(|o| o.zone)
+    };
+    let mut changes = 0;
+    let mut last = order_zone(&m);
+    assert!(last.is_some(), "the squad has an order");
+    let window_s = 60.0;
+    let end = 90 + (window_s / DT) as u64;
+    let mut owners: [Option<FactionId>; 2] = [None, None];
+    let step = |arena: &mut SimArena,
+                rt: &mut NemesisRuntime,
+                m: &mut TacticalAgentManager,
+                game: &mut FakeGame,
+                t: u64,
+                owners: [Option<FactionId>; 2]| {
+        let mut input = arena.build_step_input(Tick(t));
+        for (i, owner) in owners.iter().enumerate() {
+            input
+                .events
+                .push(nemesis_proto::WorldEvent::ZoneControlChanged {
+                    zone: ZoneId(i as u32 + 1),
+                    owner: *owner,
+                });
+        }
+        let out = rt.step(&input, m);
+        arena.apply_step_output(&out);
+        if t.is_multiple_of(POLL_TICKS) {
+            game.poll(m, t);
+        }
+    };
+    for t in 91..=end {
+        if t % 30 == 0 {
+            let first_high = (t / 30) % 2 == 0;
+            m.upsert_zone_objective(valued(1, 40.0, if first_high { 1.5 } else { 1.0 }, None));
+            m.upsert_zone_objective(valued(2, -40.0, if first_high { 1.0 } else { 1.5 }, None));
+        }
+        step(&mut arena, &mut rt, &mut m, &mut game, t, owners);
+        let now = order_zone(&m);
+        if now != last {
+            changes += 1;
+            last = now;
+        }
+    }
+    let most = (window_s / hysteresis_s).ceil() as u32 + 1;
+    assert!(
+        (1..=most).contains(&changes),
+        "{changes} order changes in {window_s} s (at most {most} with a {hysteresis_s} s hysteresis)"
+    );
+
+    // A real capture of the squad's flag (now its own, unthreatened: nothing to assault there) moves it at once.
+    let target = last.expect("an order");
+    let other = if target == ZoneId(1) {
+        ZoneId(2)
+    } else {
+        ZoneId(1)
+    };
+    m.upsert_zone_objective(valued(
+        target.0,
+        if target == ZoneId(1) { 40.0 } else { -40.0 },
+        1.5,
+        Some(FactionId(1)),
+    ));
+    m.upsert_zone_objective(valued(
+        other.0,
+        if other == ZoneId(1) { 40.0 } else { -40.0 },
+        1.0,
+        None,
+    ));
+    owners[target.0 as usize - 1] = Some(FactionId(1));
+    let mut moved_at = None;
+    for t in end + 1..=end + 60 {
+        step(&mut arena, &mut rt, &mut m, &mut game, t, owners);
+        if moved_at.is_none() && order_zone(&m) == Some(other) {
+            moved_at = Some(t - end);
+        }
+    }
+    assert!(
+        moved_at.is_some(),
+        "a captured flag releases the squad within 2 s"
+    );
+}
