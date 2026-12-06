@@ -451,7 +451,7 @@ fn distance_key(from: Option<Vec3>, to: Vec3) -> f32 {
 pub fn plan_forces(input: &CommanderInput<'_>, cfg: &CommanderConfig) -> TeamPlan {
     let faction = input.faction;
     let posture = posture(faction, input.mode, cfg);
-    let ranked = rank_zones_in_mode(
+    let mut ranked = rank_zones_in_mode(
         faction,
         input.objectives,
         input.influence,
@@ -459,6 +459,7 @@ pub fn plan_forces(input: &CommanderInput<'_>, cfg: &CommanderConfig) -> TeamPla
         input.mode,
         posture,
     );
+    nearest_first_on_ties(&mut ranked, input.units);
     let mut plan = TeamPlan {
         faction,
         posture,
@@ -797,6 +798,40 @@ pub fn plan_forces(input: &CommanderInput<'_>, cfg: &CommanderConfig) -> TeamPla
     plan
 }
 
+/// Score difference under which two ranked objectives count as equal for [`nearest_first_on_ties`].
+pub const TIE_SCORE: f32 = 0.05;
+
+/// Objectives whose scores lie within [`TIE_SCORE`] of the first of their run go nearest-first from the mean
+/// position of the team's units (then by id). Every neutral flag of a Conquest round scores the same, and with the
+/// id order alone both teams sent their squads to the same lowest-numbered flags, one side marching past the
+/// neutral flags on its own half to reach them (BOT-39, Wake). A team without unit positions keeps the id order.
+fn nearest_first_on_ties(ranked: &mut [(ZoneObjective, f32)], units: &[ForceUnit]) {
+    let pts: Vec<Vec3> = units.iter().filter_map(|u| u.position).collect();
+    if pts.is_empty() {
+        return;
+    }
+    let n = pts.len() as f32;
+    let c = Vec3::new(
+        pts.iter().map(|p| p.x).sum::<f32>() / n,
+        pts.iter().map(|p| p.y).sum::<f32>() / n,
+        pts.iter().map(|p| p.z).sum::<f32>() / n,
+    );
+    let mut i = 0;
+    while i < ranked.len() {
+        let top = ranked[i].1;
+        let mut j = i + 1;
+        while j < ranked.len() && top - ranked[j].1 < TIE_SCORE {
+            j += 1;
+        }
+        ranked[i..j].sort_by(|a, b| {
+            flat_distance(a.0.position, c)
+                .total_cmp(&flat_distance(b.0.position, c))
+                .then_with(|| a.0.zone_id.cmp(&b.0.zone_id))
+        });
+        i = j;
+    }
+}
+
 /// An objective task (values are set in step 8).
 fn task_on(key: u32, z: ZoneObjective, faction: FactionId, urgent: bool) -> UnitTask {
     UnitTask {
@@ -896,6 +931,46 @@ mod tests {
         m.time_left_s = None;
         m.objectives_remaining = Some(1);
         assert_eq!(posture(FactionId(2), Some(&m), &cfg), Posture::AllIn);
+    }
+
+    /// BOT-39: with every flag neutral (equal scores) each team assaults the flags on its own side first.
+    #[test]
+    fn equal_neutral_flags_go_nearest_first_for_each_team() {
+        let objectives = [
+            zone(1, 150.0, None),
+            zone(2, 100.0, None),
+            zone(3, -100.0, None),
+            zone(4, -150.0, None),
+        ];
+        let inf = influence();
+        let first = |x: f32| {
+            let units = [unit(0, x), unit(1, x)];
+            let plan = plan_forces(
+                &CommanderInput {
+                    faction: FactionId(1),
+                    objectives: &objectives,
+                    contacts: &[],
+                    influence: &inf,
+                    opponent_model: None,
+                    units: &units,
+                    mode: None,
+                },
+                &CommanderConfig::default(),
+            );
+            plan.zones.iter().map(|z| z.zone.0).collect::<Vec<_>>()
+        };
+        assert_eq!(first(-190.0), [4, 3, 2, 1]);
+        assert_eq!(first(190.0), [1, 2, 3, 4]);
+        // a held flag still ranks under the neutral ones, wherever the team stands
+        let objectives = [zone(1, -150.0, Some(1)), zone(2, 150.0, None)];
+        let units = [unit(0, -190.0)];
+        let ranked = {
+            let mut r =
+                rank_zones_in_mode(FactionId(1), &objectives, &inf, None, None, Posture::Normal);
+            nearest_first_on_ties(&mut r, &units);
+            r
+        };
+        assert_eq!(ranked[0].0.zone_id, ZoneId(2));
     }
 
     #[test]
