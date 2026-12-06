@@ -178,6 +178,14 @@ tickets, time left, objective charges, flag counts).
   squads every third of a second, with the squads' 20 s order hysteresis). An objective owner report that does not
   change the owner is ignored, so hosts that re-send every owner each step do not break the hysteresis (round
   BOT-41; `nemesis-sim` phase13).
+- **Commitment (round BOT-42).** Past the hysteresis, a squad still on its way to its order's objective (its live
+  members' mean position more than 30 m from it) keeps the order unless the new objective scores at least 25 %
+  higher, its own objective is gone (taken, lost, destroyed, or no longer a live objective in the plan), the new
+  order is urgent, or 120 s have passed since the order (a squad that cannot get there). An arrived squad is
+  re-tasked after the hysteresis as before. The commander's nearest-unit allocation used to trade two squads'
+  flags every 20 s while they walked (MP_005); `GameSquadConfig::commit_margin` / `arrive_radius_m` /
+  `commit_max_s`, `PlanContext`; `nemesis-sim` phase13
+  `a_squad_on_its_way_keeps_its_flag_when_the_other_is_only_slightly_better`.
 - It scores every objective from:
   - strategic value;
   - ownership (threatened friendly objectives score highest, then neutral, then enemy-held; safe friendly objectives

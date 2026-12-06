@@ -27,8 +27,8 @@ use crate::domains::{
 };
 use crate::game_squad::{
     BotNeeds, ClaimOutcome, GameSquadConfig, GameSquads, MemberId, MemberObservation, OrderKind,
-    OrderTuning, PlannedMission, RequestKind, Responder, SquadAction, bot_request_need,
-    leash_factor,
+    OrderTuning, PlanContext, PlannedMission, RequestKind, Responder, SquadAction,
+    bot_request_need, leash_factor,
 };
 use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
@@ -1163,7 +1163,18 @@ impl TacticalAgentManager {
                         ))
                     })
                     .collect();
-                let actions = self.game_squads.plan_team_assigned(team, &missions, now_s);
+                // Commitment (round BOT-42): the plan's objective scores and where each squad is, so a squad on
+                // its way keeps its objective unless the new one is clearly better or its own is gone.
+                let ctx = PlanContext {
+                    zone_scores: plan.zones.iter().map(|z| (z.zone, z.score)).collect(),
+                    squad_positions: units
+                        .iter()
+                        .filter_map(|u| Some((u8::try_from(u.key).ok()?, u.position?)))
+                        .collect(),
+                };
+                let actions = self
+                    .game_squads
+                    .plan_team_committed(team, &missions, &ctx, now_s);
                 self.squad_actions.extend(actions);
                 self.team_plans.insert(team, plan);
             }

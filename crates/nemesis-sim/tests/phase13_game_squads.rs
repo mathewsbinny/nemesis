@@ -667,3 +667,85 @@ fn unchanged_zone_owner_reports_keep_the_order_hysteresis() {
         "a captured flag releases the squad within 2 s"
     );
 }
+
+/// Round BOT-42 (MP_005's churn): one squad walking to the farther of two flags whose values trade a 10 % lead
+/// every second. Past the hysteresis the plan keeps wanting the other flag; a squad on its way keeps its objective
+/// unless the new one is clearly better (25 %) or its own is gone. With commitment off it swaps at the hysteresis
+/// cadence, as on MP_005.
+fn en_route_order_changes(commit: bool) -> (u32, f32) {
+    let bounds = Aabb::new(Vec3::new(-220.0, -220.0, 0.0), Vec3::new(220.0, 220.0, 5.0));
+    let mut arena = SimArena::new(bounds, DT);
+    let mut game = FakeGame::default();
+    for i in 0..4u32 {
+        arena.spawn_entity(
+            FactionId(1),
+            LocomotionDomain::Foot,
+            Vec3::new(-190.0, (i as f32 - 1.5) * 3.0, 1.0),
+            100.0,
+            true,
+        );
+        game.players.insert(
+            i,
+            Player {
+                team: 1,
+                squad: None,
+                leader: false,
+                human: false,
+            },
+        );
+    }
+    let mut m = manager(bounds, 12.0);
+    if !commit {
+        m.game_squads_mut().config_mut().commit_max_s = 0.0;
+    }
+    let valued = |id: u32, y: f32, v: f32| ZoneObjective {
+        strategic_value: v,
+        ..zone(id, 180.0, y)
+    };
+    m.upsert_zone_objective(valued(1, 120.0, 1.1));
+    m.upsert_zone_objective(valued(2, -120.0, 1.0));
+    let mut rt = runtime(1342);
+    let hysteresis_s = m.game_squads().config().hysteresis_s;
+    run(&mut arena, &mut rt, &mut m, &mut game, 1, 90);
+    let order_zone = |m: &TacticalAgentManager| {
+        m.game_squads()
+            .squad(FactionId(1), 0)
+            .and_then(|s| s.order)
+            .map(|o| o.zone)
+    };
+    let mut last = order_zone(&m);
+    assert!(last.is_some(), "the squad has an order");
+    let window_s = 60.0;
+    let end = 90 + (window_s / DT) as u64;
+    let mut changes = 0;
+    for t in 91..=end {
+        if t % 30 == 0 {
+            let first_high = (t / 30) % 2 == 0;
+            m.upsert_zone_objective(valued(1, 120.0, if first_high { 1.1 } else { 1.0 }));
+            m.upsert_zone_objective(valued(2, -120.0, if first_high { 1.0 } else { 1.1 }));
+        }
+        let input = arena.build_step_input(Tick(t));
+        let out = rt.step(&input, &mut m);
+        arena.apply_step_output(&out);
+        if t % POLL_TICKS == 0 {
+            game.poll(&mut m, t);
+        }
+        let now = order_zone(&m);
+        if now != last {
+            changes += 1;
+            last = now;
+        }
+    }
+    (changes, hysteresis_s)
+}
+
+#[test]
+fn a_squad_on_its_way_keeps_its_flag_when_the_other_is_only_slightly_better() {
+    let (with, hysteresis_s) = en_route_order_changes(true);
+    assert_eq!(with, 0, "{with} order changes on the way with commitment");
+    let (without, _) = en_route_order_changes(false);
+    assert!(
+        without >= 2,
+        "without commitment the squad swaps at the {hysteresis_s} s cadence ({without} changes): the churn this fixes"
+    );
+}

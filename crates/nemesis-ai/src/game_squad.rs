@@ -173,6 +173,16 @@ pub struct GameSquadConfig {
     pub action_retry_s: f32,
     /// Requests expire after this long (seconds).
     pub request_ttl_s: f32,
+    /// Commitment (round BOT-42): a squad still on its way to its order's objective keeps the order past the
+    /// hysteresis unless the new objective's score is at least this share higher (0.25: 25 % better), its own
+    /// objective is gone (taken, lost, destroyed, no longer in the plan) or the new order is urgent.
+    pub commit_margin: f32,
+    /// A squad whose members' mean position is within this distance of its order's position has arrived: from
+    /// then on the plan may re-task it after the hysteresis as before (metres, on the ground plane).
+    pub arrive_radius_m: f32,
+    /// A squad stays committed at most this long after its order (seconds): one that cannot get there is
+    /// re-tasked as before.
+    pub commit_max_s: f32,
 }
 
 impl Default for GameSquadConfig {
@@ -187,7 +197,57 @@ impl Default for GameSquadConfig {
             bot_order_weight: 0.8,
             action_retry_s: 5.0,
             request_ttl_s: 20.0,
+            commit_margin: 0.25,
+            arrive_radius_m: 30.0,
+            commit_max_s: 120.0,
         }
+    }
+}
+
+/// What one replan knows beyond the missions, for commitment (round BOT-42): each live objective's score and each
+/// squad's position. An empty context turns commitment off (the hysteresis alone, as before).
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct PlanContext {
+    /// The score of every live objective in this plan; an objective missing here is gone.
+    pub zone_scores: BTreeMap<ZoneId, f32>,
+    /// Each squad's mean live member position, by squad id.
+    pub squad_positions: BTreeMap<u8, Vec3>,
+}
+
+impl PlanContext {
+    /// Whether a squad at `squad_pos` (if known) on its way to `current` (ordered at `since_s`) should keep it rather
+    /// than take `want`: it has not arrived, its objective is still live, the commitment has not run out, and `want`
+    /// is not clearly better (`cfg.commit_margin`). Without scores nothing is committed.
+    pub fn keeps(
+        &self,
+        cfg: &GameSquadConfig,
+        squad_pos: Option<Vec3>,
+        current: &SquadOrder,
+        want: &PlannedMission,
+        now_s: f32,
+    ) -> bool {
+        if self.zone_scores.is_empty() || now_s - current.since_s >= cfg.commit_max_s {
+            return false;
+        }
+        let Some(pos) = squad_pos else { return false };
+        let (dx, dy) = (pos.x - current.position.x, pos.y - current.position.y);
+        if (dx * dx + dy * dy).sqrt() <= cfg.arrive_radius_m {
+            return false;
+        }
+        let Some(&cur) = self.zone_scores.get(&current.zone) else {
+            return false;
+        };
+        let new = self
+            .zone_scores
+            .get(&want.zone)
+            .copied()
+            .unwrap_or(f32::MIN);
+        let bar = if cur > 0.0 {
+            cur * (1.0 + cfg.commit_margin)
+        } else {
+            cur + cfg.commit_margin
+        };
+        new < bar
     }
 }
 
@@ -607,6 +667,20 @@ impl GameSquads {
         missions: &BTreeMap<u8, PlannedMission>,
         now_s: f32,
     ) -> Vec<SquadAction> {
+        self.plan_team_committed(team, missions, &PlanContext::default(), now_s)
+    }
+
+    /// [`Self::plan_team_assigned`] with commitment (round BOT-42): past the hysteresis, a squad still on its way to
+    /// its order's objective keeps the order unless [`PlanContext::keeps`] says otherwise (the new objective is
+    /// clearly better, its own is gone, it has arrived, or the commitment ran out). An invalidated order and an
+    /// urgent mission replace it at once, as before.
+    pub fn plan_team_committed(
+        &mut self,
+        team: FactionId,
+        missions: &BTreeMap<u8, PlannedMission>,
+        ctx: &PlanContext,
+        now_s: f32,
+    ) -> Vec<SquadAction> {
         let cfg = self.config;
         let mut actions = Vec::new();
         let Some(t) = self.teams.get_mut(&team) else {
@@ -629,7 +703,18 @@ impl GameSquads {
             let change = match s.order {
                 None => true,
                 Some(o) if o.zone == want.zone && o.kind == want.kind => false,
-                Some(o) => s.invalidated || urgent || now_s - o.since_s >= cfg.hysteresis_s,
+                Some(o) => {
+                    s.invalidated
+                        || urgent
+                        || (now_s - o.since_s >= cfg.hysteresis_s
+                            && !ctx.keeps(
+                                &cfg,
+                                ctx.squad_positions.get(&s.squad).copied(),
+                                &o,
+                                &want,
+                                now_s,
+                            ))
+                }
             };
             if change {
                 self.plan_seq = self.plan_seq.wrapping_add(1);
@@ -1319,6 +1404,81 @@ mod tests {
                 .map(|o| o.zone),
             Some(ZoneId(3))
         );
+    }
+
+    /// Round BOT-42: a squad on its way keeps its objective past the hysteresis unless the new one is clearly better,
+    /// its own is gone, it has arrived, or the commitment ran out.
+    #[test]
+    fn a_squad_en_route_keeps_its_objective_unless_the_new_one_is_clearly_better() {
+        let (mut gs, mut g) = setup(1);
+        gs.sync(&[obs(1, 1, Some(0), true, false)], 0.0, &mut g);
+        let zone_of = |gs: &GameSquads| {
+            gs.squad(FactionId(1), 0)
+                .and_then(|s| s.order)
+                .map(|o| o.zone)
+        };
+        let plan = |gs: &mut GameSquads, zone: u32, scores: &[(u32, f32)], pos: Vec3, t: f32| {
+            let ctx = PlanContext {
+                zone_scores: scores.iter().map(|&(z, s)| (ZoneId(z), s)).collect(),
+                squad_positions: [(0u8, pos)].into_iter().collect(),
+            };
+            let missions = [(0u8, mission(zone, OrderKind::Attack))]
+                .into_iter()
+                .collect();
+            gs.plan_team_committed(FactionId(1), &missions, &ctx, t)
+        };
+        // Zone 1 is at x = 100, zone 2 at x = 200 (`mission`); the squad starts at the origin.
+        let start = Vec3::new(0.0, 0.0, 0.0);
+        plan(&mut gs, 1, &[(1, 1.0), (2, 1.0)], start, 0.0);
+        assert_eq!(zone_of(&gs), Some(ZoneId(1)));
+        // Past the hysteresis, on the way, an equal or slightly better objective: kept.
+        plan(&mut gs, 2, &[(1, 1.0), (2, 1.0)], start, 25.0);
+        plan(
+            &mut gs,
+            2,
+            &[(1, 1.0), (2, 1.2)],
+            Vec3::new(30.0, 0.0, 0.0),
+            50.0,
+        );
+        assert_eq!(zone_of(&gs), Some(ZoneId(1)), "committed on the way");
+        // Clearly better (+ 50 %): taken.
+        plan(
+            &mut gs,
+            2,
+            &[(1, 1.0), (2, 1.5)],
+            Vec3::new(40.0, 0.0, 0.0),
+            55.0,
+        );
+        assert_eq!(zone_of(&gs), Some(ZoneId(2)));
+        // Its own objective gone from the plan: replaced after the hysteresis.
+        plan(&mut gs, 1, &[(1, 1.0)], Vec3::new(50.0, 0.0, 0.0), 80.0);
+        assert_eq!(zone_of(&gs), Some(ZoneId(1)));
+        // Arrived (within 30 m of zone 1): re-tasked after the hysteresis as before.
+        plan(
+            &mut gs,
+            2,
+            &[(1, 1.0), (2, 1.0)],
+            Vec3::new(95.0, 0.0, 0.0),
+            101.0,
+        );
+        assert_eq!(zone_of(&gs), Some(ZoneId(2)));
+        // Stuck on the way for longer than the commitment: re-tasked.
+        plan(
+            &mut gs,
+            1,
+            &[(1, 1.0), (2, 1.0)],
+            Vec3::new(95.0, 0.0, 0.0),
+            102.0 + 120.0,
+        );
+        assert_eq!(zone_of(&gs), Some(ZoneId(1)));
+        // Invalidated: replaced at once, whatever the scores.
+        gs.invalidate_zone(ZoneId(1));
+        plan(&mut gs, 2, &[(1, 1.0), (2, 0.5)], start, 223.0);
+        assert_eq!(zone_of(&gs), Some(ZoneId(2)));
+        // No context: the hysteresis alone (BOT-41's behaviour).
+        let missions = [(0u8, mission(1, OrderKind::Attack))].into_iter().collect();
+        gs.plan_team_assigned(FactionId(1), &missions, 244.0);
+        assert_eq!(zone_of(&gs), Some(ZoneId(1)));
     }
 
     #[test]

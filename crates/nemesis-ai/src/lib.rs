@@ -49,8 +49,8 @@ pub use domains::{
 pub use game_squad::{
     BotNeeds, ClaimOutcome, ComplianceTracker, FollowerChoice, FollowerSituation, GameSquad,
     GameSquadConfig, GameSquads, MemberId, MemberObservation, OrderKind, OrderSource, OrderTuning,
-    OrderVerdict, PlannedMission, RequestBoard, RequestId, RequestKind, Responder, SquadAction,
-    SquadMember, SquadOrder, SyncResult, TeamRequest, bot_request_need, leash_factor,
+    OrderVerdict, PlanContext, PlannedMission, RequestBoard, RequestId, RequestKind, Responder,
+    SquadAction, SquadMember, SquadOrder, SyncResult, TeamRequest, bot_request_need, leash_factor,
     weigh_follower,
 };
 pub use influence::InfluenceMap2D;
