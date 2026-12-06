@@ -44,7 +44,13 @@ impl NavWorld for SightWorld {
 fn seen_at(sight: Option<bool>, ticks: u64) -> Option<u64> {
     let bounds = Aabb::new(Vec3::new(-100.0, -100.0, 0.0), Vec3::new(100.0, 100.0, 5.0));
     let mut a = SimArena::new(bounds, 1.0 / 30.0);
-    a.spawn_entity(FactionId(1), LocomotionDomain::Foot, Vec3::new(0.0, 0.0, 1.0), 100.0, true);
+    a.spawn_entity(
+        FactionId(1),
+        LocomotionDomain::Foot,
+        Vec3::new(0.0, 0.0, 1.0),
+        100.0,
+        true,
+    );
     let target = a.spawn_entity(
         FactionId(2),
         LocomotionDomain::Foot,
@@ -57,7 +63,14 @@ fn seen_at(sight: Option<bool>, ticks: u64) -> Option<u64> {
         seed: WorldSeed(1738),
         ..RuntimeConfig::default()
     });
-    let mut m = TacticalAgentManager::new(bounds, 1.0, 0.5, 1.0, SensorConfig::default(), TelemetryMask::NONE);
+    let mut m = TacticalAgentManager::new(
+        bounds,
+        1.0,
+        0.5,
+        1.0,
+        SensorConfig::default(),
+        TelemetryMask::NONE,
+    );
     m.set_nav_world(Box::new(SightWorld { sight }));
     for t in 1..=ticks {
         let input = a.build_step_input(Tick(t));

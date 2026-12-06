@@ -70,7 +70,8 @@ pub struct LegStats {
     pub last_failure: Option<PlanError>,
     /// Mounts that timed out (the host did not seat the agent).
     pub board_timeouts: u32,
-    /// Rides given up: a passenger whose vehicle did not move for `ride_stall_ticks` got out (round BOT-38).
+    /// Vehicles given up: the agent's vehicle moved less than `ride_stall_m` in `ride_stall_ticks` (a passenger
+    /// nobody drives, a driver stuck on something), so it got out (round BOT-38).
     pub ride_stalls: u32,
 }
 
@@ -120,9 +121,9 @@ pub struct LegTuning {
     /// After a mount times out, ticks the agent plans on foot only (the host never seated it: without this the
     /// replan picks the same vehicle and the agent stands at it for good).
     pub seat_refuse_ticks: u32,
-    /// A passenger whose vehicle has moved less than `ride_stall_m` (plan distance) this many ticks after the ride
-    /// began gets out and plans on foot for `seat_refuse_ticks` (round BOT-38: on MP_005 bots took passenger seats
-    /// of vehicles nobody drove and waited there for the whole match).
+    /// An agent seated on a vehicle leg whose vehicle moves less than `ride_stall_m` (plan distance) in this many
+    /// ticks gets out and plans on foot for `seat_refuse_ticks` (round BOT-38: on MP_005 bots took passenger seats
+    /// of vehicles nobody drove, or drove into something and replanned there, for the whole match).
     pub ride_stall_ticks: u32,
     /// See `ride_stall_ticks`, metres.
     pub ride_stall_m: f32,
@@ -188,6 +189,8 @@ pub struct LegExecutor {
     vehicle_hint: Option<EntityId>,
     /// The ride stalled: once out, drop the plan and plan again (on foot).
     abandon_ride: bool,
+    /// Where the agent's vehicle was at the start of the current stall window (round BOT-38).
+    stall_window: Option<(Tick, Vec3)>,
     pub stats: LegStats,
     pub tuning: LegTuning,
 }
@@ -230,6 +233,7 @@ impl LegExecutor {
             foot_only_until: Tick(0),
             vehicle_hint: None,
             abandon_ride: false,
+            stall_window: None,
             stats: LegStats::default(),
             tuning,
         }
@@ -437,6 +441,18 @@ impl LegExecutor {
             return LegStatus::Idle;
         };
 
+        // A vehicle that does not move gets the agent out (a passenger nobody drives, a driver stuck on something).
+        if self.vehicle_stalled(a, now) {
+            self.stats.ride_stalls += 1;
+            self.abandon_ride = true;
+            self.foot_only_until = Tick(now.0 + u64::from(self.tuning.seat_refuse_ticks));
+            self.phase = LegPhase::Dismounting;
+            self.phase_since = now;
+            out.seat_command = SeatCommand::Dismount;
+            out.locomotion.desired_speed = 0.0;
+            return LegStatus::Running;
+        }
+
         // A goal that just failed to plan waits before the next attempt (unless the goal moved).
         if self.plan.is_none()
             && now.0 < self.retry_at.0
@@ -537,6 +553,28 @@ impl LegExecutor {
         } else {
             LegStatus::Running
         }
+    }
+
+    /// Whether the agent's vehicle moved less than `ride_stall_m` over the last `ride_stall_ticks` while the agent
+    /// sat on a vehicle leg (not boarding, getting out or falling).
+    fn vehicle_stalled(&mut self, a: &LegAgent, now: Tick) -> bool {
+        let on_vehicle_leg = a.in_vehicle
+            && !self.falling
+            && matches!(self.phase, LegPhase::Moving)
+            && self.current_leg().is_some_and(|l| l.mode.in_vehicle());
+        if !on_vehicle_leg {
+            self.stall_window = None;
+            return false;
+        }
+        let Some((t0, p0)) = self.stall_window else {
+            self.stall_window = Some((now, a.pos));
+            return false;
+        };
+        if now.0 < t0.0 + u64::from(self.tuning.ride_stall_ticks) {
+            return false;
+        }
+        self.stall_window = None;
+        plan_dist(a.pos, p0) < self.tuning.ride_stall_m
     }
 
     fn seat_timeout(&self) -> u32 {
@@ -806,7 +844,8 @@ impl LegExecutor {
             self.next_leg(nav, a, now);
             return;
         }
-        let jump = matches!(leg.exit, LegTransition::Parachute { .. });
+        // A vehicle given up (it did not move) is left on foot, never by parachute.
+        let jump = !self.abandon_ride && matches!(leg.exit, LegTransition::Parachute { .. });
         if leg.role == Some(SeatRole::Driver) {
             out.vehicle_controls.brake = 1.0;
         }
@@ -836,15 +875,7 @@ impl LegExecutor {
             && self
                 .stopped_since
                 .is_some_and(|s| now.0 >= s.0 + 3 * u64::from(self.tuning.tick_hz));
-        let stalled = !jump
-            && self.ride_moved < self.tuning.ride_stall_m
-            && now.0 >= self.phase_since.0 + u64::from(self.tuning.ride_stall_ticks);
-        if stalled {
-            self.stats.ride_stalls += 1;
-            self.abandon_ride = true;
-            self.foot_only_until = Tick(now.0 + u64::from(self.tuning.seat_refuse_ticks));
-        }
-        if (near_end && (still || jump)) || landed_elsewhere || stalled {
+        if (near_end && (still || jump)) || landed_elsewhere {
             self.phase = LegPhase::Dismounting;
             self.phase_since = now;
             out.seat_command = SeatCommand::Dismount;
@@ -992,8 +1023,46 @@ mod tests {
             req: &NavPlanRequest,
             _c: &dyn CostOverlay,
         ) -> Result<NavPlan, PlanError> {
-            let NavStart::Foot(start) = req.start else {
-                return Err(PlanError::Unsupported);
+            let (seat, role) = if self.passenger {
+                (1, SeatRole::Passenger)
+            } else {
+                (0, SeatRole::Driver)
+            };
+            let start = match req.start {
+                NavStart::Foot(p) => p,
+                // seated: on to the goal in the jeep (a replan in the seat)
+                NavStart::InVehicle { pos, .. } => {
+                    return Ok(NavPlan {
+                        id: nemesis_nav::PlanId(2),
+                        legs: vec![NavLeg {
+                            mode: LegMode::Ground,
+                            vehicle: Some(EntityId::new(7, 0)),
+                            seat: Some(seat),
+                            role: Some(role),
+                            start: pos,
+                            end: req.goal,
+                            points: vec![
+                                nemesis_nav::LegWaypoint::at(pos),
+                                nemesis_nav::LegWaypoint::at(req.goal),
+                            ],
+                            refined: true,
+                            enter: LegTransition::None,
+                            exit: LegTransition::Dismount {
+                                vehicle: EntityId::new(7, 0),
+                                seat,
+                            },
+                            t_start_s: 0.0,
+                            eta_s: 1.0,
+                            danger: 0.0,
+                            end_yaw: None,
+                        }],
+                        eta_s: 1.0,
+                        cost: 1.0,
+                        danger: 0.0,
+                        made_at: req.now,
+                    });
+                }
+                _ => return Err(PlanError::Unsupported),
             };
             let leg = |mode, end: Vec3, enter, exit| NavLeg {
                 mode,
@@ -1023,11 +1092,6 @@ mod tests {
                     LegTransition::None,
                 )]
             } else {
-                let (seat, role) = if self.passenger {
-                    (1, SeatRole::Passenger)
-                } else {
-                    (0, SeatRole::Driver)
-                };
                 let board = LegTransition::Board {
                     vehicle: EntityId::new(7, 0),
                     seat,
@@ -1100,8 +1164,18 @@ mod tests {
     fn a_passenger_in_a_vehicle_nobody_drives_gets_out_and_walks() {
         // BOT-38 live (MP_005): bots took passenger seats of vehicles nobody drove and sat there all match. The
         // host seats the agent at once; the vehicle never moves: after the stall time it gets out and walks.
+        stalled_vehicle_is_left(true);
+    }
+
+    #[test]
+    fn a_driver_whose_vehicle_does_not_move_gets_out_and_walks() {
+        // BOT-38 live (MP_005): a driver stuck on something replanned in its seat over a hundred times.
+        stalled_vehicle_is_left(false);
+    }
+
+    fn stalled_vehicle_is_left(passenger: bool) {
         let mut nav = JeepWorld {
-            passenger: true,
+            passenger,
             ..JeepWorld::default()
         };
         let mut ex = LegExecutor::default();
@@ -1140,10 +1214,13 @@ mod tests {
                 a.pos = a.pos + step;
             }
         }
-        let (seated, out) = (seated_at.expect("never seated"), out_at.expect("never got out"));
+        let (Some(seated), Some(out)) = (seated_at, out_at) else {
+            panic!("seated at {seated_at:?}, out at {out_at:?}");
+        };
         let waited = out - seated;
         assert!(
-            (u64::from(ex.tuning.ride_stall_ticks)..u64::from(ex.tuning.ride_stall_ticks) + 30).contains(&waited),
+            (u64::from(ex.tuning.ride_stall_ticks)..u64::from(ex.tuning.ride_stall_ticks) + 30)
+                .contains(&waited),
             "waited {waited} ticks"
         );
         assert_eq!(ex.stats.ride_stalls, 1, "{:?}", ex.stats);
