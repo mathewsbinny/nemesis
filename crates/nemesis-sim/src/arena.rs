@@ -138,6 +138,23 @@ impl SimArena {
         self.entities.get(&id)
     }
 
+    /// Turns an entity to `yaw_rad` (radians from +x towards +y), also in its queued spawn.
+    pub fn set_yaw(&mut self, id: EntityId, yaw_rad: f32) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            e.transform.yaw_rad = yaw_rad;
+        }
+        for s in self.pending_spawns.iter_mut().filter(|s| s.entity_id == id) {
+            s.transform.yaw_rad = yaw_rad;
+        }
+    }
+
+    /// Sets an entity's velocity (scripted movers: perception reads it; positions do not integrate it).
+    pub fn set_velocity(&mut self, id: EntityId, velocity: Vec3) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            e.velocity = velocity;
+        }
+    }
+
     /// Sets an entity's state flags (a scripted host seating an agent: `IN_VEHICLE`; a kill: no `ALIVE`).
     pub fn set_flags(&mut self, id: EntityId, flags: EntityStateFlags) {
         if let Some(e) = self.entities.get_mut(&id) {

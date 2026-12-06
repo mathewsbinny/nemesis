@@ -114,6 +114,7 @@ Not every game engine exposes the same primitives. Nemesis handles asymmetry exp
 | :--- | :--- | :--- |
 | **Navigation** | Host loads/streams NavMesh/Waypoint tiles into `nemesis-nav` with dynamic tile invalidation. | Host answers deferred path queries, or Nemesis uses local steering + obstacle avoidance. |
 | **Line of Sight** | Host exports simplified occlusion/terrain proxy for **0-tick local raycasts** inside Nemesis. | Host answers batched LOS raycasts (1-tick latency), or Nemesis approximates occlusion from entity/obstacle bounds. |
+| **Concealment** (BOT-17) | Host gives the level's ground cover (`ConcealmentGrid`: ~1 m cells of ground height, grass height, density, grass view distance; foliage volumes) and the human's grass setting (`GrassView`); entity flags `CROUCHED` / `PRONE`, `SPRINTING`, `FIRING`, `SPOTTED` (protocol 0.3) sharpen it. | No grid: no grass anywhere; stance and cues from Nemesis's own agents' commands and velocities only. |
 | **Cover / Tactics** | Derived in 0-tick directly from the owned spatial proxy + optional tagged cover hints. | Inferred dynamically from observed obstacle bounds relative to threat vectors. |
 | **Vehicles** | Host exposes seat slots and vehicle kinematics; modeled via sparse components + local `CommandNode`. | Treated as standard entities with locomotion capability profiles; crew logic disabled. |
 | **Dynamic Destruction** | Host emits `ObstacleModified` / occlusion & nav-tile delta events updating the spatial proxy. | Static navigation assumption; stuck-detection triggers local rerouting. |

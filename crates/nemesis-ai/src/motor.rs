@@ -239,6 +239,9 @@ pub struct Aimer {
     pub profile: SkillProfile,
     current_aim: Vec3,
     tracked_target: Option<(EntityId, Tick)>,
+    /// The tracked target's concealment and its aim cost (round BOT-17): spread x `1 + spread_per * c`, settle
+    /// `settle_s_per * c` seconds longer before the first shot.
+    concealment: (f32, f32, f32),
 }
 
 impl Aimer {
@@ -247,11 +250,22 @@ impl Aimer {
             profile: profile.clamped_human_fair(),
             current_aim: Vec3::new(1.0, 0.0, 0.0),
             tracked_target: None,
+            concealment: (0.0, 0.0, 0.0),
         }
     }
 
     pub fn from_performance_profile(perf: AgentPerformanceProfile) -> Self {
         Self::new(perf.to_skill_profile())
+    }
+
+    /// The next tracked target's concealment `c` in `[0, 1]`: aim spread grows by `spread_per * c` (as a
+    /// multiple), and the settle time before the first shot by `settle_s_per * c` seconds.
+    pub fn set_target_concealment(&mut self, c: f32, spread_per: f32, settle_s_per: f32) {
+        self.concealment = (
+            c.clamp(0.0, 1.0),
+            spread_per.max(0.0),
+            settle_s_per.max(0.0),
+        );
     }
 
     /// Updates aim smoothly toward a non-combat look direction (e.g., movement heading).
@@ -292,7 +306,8 @@ impl Aimer {
 
         // Apply deterministic RNG spread scaled by skill + suppression, respecting human floor.
         let eff = self.profile.clamped_human_fair();
-        let spread = eff.aim_spread_rad * (1.0 + suppression * 2.0);
+        let (conc, spread_per, settle_per) = self.concealment;
+        let spread = eff.aim_spread_rad * (1.0 + suppression * 2.0) * (1.0 + spread_per * conc);
         let yaw_jitter = rng.range_f32(-spread, spread);
         let cos_j = yaw_jitter.cos();
         let sin_j = yaw_jitter.sin();
@@ -303,7 +318,9 @@ impl Aimer {
         )
         .normalize_or_zero();
 
-        let reacted = current_tick.0.saturating_sub(first_seen.0) >= eff.reaction_delay_ticks;
+        let settle_ticks = (settle_per * conc / dt_seconds.max(1e-4)).round() as u64;
+        let reacted =
+            current_tick.0.saturating_sub(first_seen.0) >= eff.reaction_delay_ticks + settle_ticks;
         let aligned = slewed.dot(ideal_dir) >= eff.fire_cone_cos;
 
         (jittered, reacted && aligned)
@@ -425,6 +442,46 @@ mod tests {
     use nemesis_proto::WorldSeed;
 
     use super::*;
+
+    /// Round BOT-17: a concealed target costs aim spread and settle time before the first shot.
+    #[test]
+    fn concealment_widens_spread_and_delays_the_first_shot() {
+        let run = |c: f32| {
+            let mut rng = DeterministicRng::from_stream(WorldSeed(5), RngDomain::Agent, 0);
+            let mut a = Aimer::new(SkillTier::Regular.profile());
+            a.set_target_concealment(c, 2.0, 0.6);
+            let mut first = None;
+            let mut max_off = 0.0f32;
+            for t in 1..=90u64 {
+                let (dir, ready) = a.track_target(
+                    EntityId::new(3, 0),
+                    Vec3::ZERO,
+                    Vec3::new(30.0, 0.0, 0.0),
+                    Vec3::ZERO,
+                    Tick(t),
+                    1.0 / 30.0,
+                    0.0,
+                    &mut rng,
+                );
+                if t > 30 {
+                    max_off = max_off.max(dir.y.atan2(dir.x).abs());
+                }
+                if ready && first.is_none() {
+                    first = Some(t);
+                }
+            }
+            (first, max_off)
+        };
+        let (open_t, open_off) = run(0.0);
+        let (hid_t, hid_off) = run(0.8);
+        let (open_t, hid_t) = (open_t.unwrap_or(u64::MAX), hid_t.unwrap_or(u64::MAX));
+        // 0.6 s x 0.8 = 0.48 s = about 14 ticks later; spread x 2.6.
+        assert!(
+            hid_t >= open_t + 14 && hid_t < u64::MAX,
+            "{open_t} -> {hid_t}"
+        );
+        assert!(hid_off > open_off * 1.5, "{open_off} -> {hid_off}");
+    }
 
     #[test]
     fn aimer_enforces_reaction_delay_and_smooth_turn_rate() {

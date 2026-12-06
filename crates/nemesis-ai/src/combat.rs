@@ -15,6 +15,7 @@ use nemesis_proto::{
 
 use crate::channels::AgentIntents;
 use crate::command::{CommandGraph, MissionType, Report, ReportKind, RulesOfEngagement};
+use crate::concealment::{ConcealmentGrid, GrassView};
 use crate::decision::{TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
 use crate::domains::{
     AgentRole, FixedWingState, drive_fixed_wing, drive_naval_craft, drive_rotary_wing,
@@ -28,7 +29,9 @@ use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
 use crate::legs::{LegAgent, LegExecutor, LegPhase, LegStats};
 use crate::motor::{AgentPerformanceProfile, Aimer, SkillProfile, SkillTier, WeaponTracker};
-use crate::perception::{BeliefState, ContactSource, SensorConfig};
+use crate::perception::{
+    BeliefState, ContactSource, PerceptionContext, SensorConfig, Stance, TargetCue,
+};
 use crate::perch::{PerchBoard, PerchState, PerchTuning, RelocateReason, seed_perch_memory};
 use crate::spread::{
     ApproachSlot, CrowdingMap, LaneChoice, NavTuning, ObjectiveSlots, TacticalOverlay, ThreatZone,
@@ -217,6 +220,16 @@ pub struct TacticalAgentManager {
     seated_in: BTreeMap<AgentId, EntityId>,
     /// Ride drivers stopped at their requester, since (clock seconds).
     ride_waits: BTreeMap<AgentId, f32>,
+    /// The level's ground cover and foliage (round BOT-17; none: no grass).
+    concealment: Option<ConcealmentGrid>,
+    /// The human's grass settings (where grass is drawn, so where it conceals).
+    grass_view: GrassView,
+    /// Own agents' stance, last shot and sprint, as perception reads them this tick (swapped in `begin_tick`).
+    cues: BTreeMap<EntityId, TargetCue>,
+    next_cues: BTreeMap<EntityId, TargetCue>,
+    /// Targets each team spotted, and when (swapped in `begin_tick`).
+    team_spots: BTreeMap<FactionId, BTreeMap<EntityId, Tick>>,
+    next_spots: BTreeMap<FactionId, BTreeMap<EntityId, Tick>>,
     last_command_tick: Option<Tick>,
     telemetry: TelemetryLog,
     debug_draw: DebugDrawBuffer,
@@ -278,10 +291,43 @@ impl TacticalAgentManager {
             drivers: BTreeMap::new(),
             seated_in: BTreeMap::new(),
             ride_waits: BTreeMap::new(),
+            concealment: None,
+            grass_view: GrassView::default(),
+            cues: BTreeMap::new(),
+            next_cues: BTreeMap::new(),
+            team_spots: BTreeMap::new(),
+            next_spots: BTreeMap::new(),
             last_command_tick: None,
             telemetry: TelemetryLog::new(telemetry_mask),
             debug_draw: DebugDrawBuffer::default(),
         }
+    }
+
+    /// The level's ground cover and foliage (round BOT-17): grass and foliage hide soldiers from bots as they do
+    /// from the human. `None`: no concealment anywhere (detection still fills gradually).
+    pub fn set_concealment(&mut self, grid: Option<ConcealmentGrid>) {
+        self.concealment = grid;
+    }
+
+    /// The level's ground cover, if set.
+    pub fn concealment(&self) -> Option<&ConcealmentGrid> {
+        self.concealment.as_ref()
+    }
+
+    /// The human's grass settings (DICE `Undergrowth` quality; GFX-04's Enhanced): grass conceals only out to the
+    /// distance the human's renderer draws it.
+    pub fn set_grass_view(&mut self, view: GrassView) {
+        self.grass_view = view;
+    }
+
+    /// The grass settings in use.
+    pub fn grass_view(&self) -> GrassView {
+        self.grass_view
+    }
+
+    /// The sensor settings.
+    pub fn sensor(&self) -> &SensorConfig {
+        &self.sensor
     }
 
     /// Enables or disables live debug draw primitive generation for in-engine visualization.
@@ -1144,6 +1190,19 @@ impl AgentController for TacticalAgentManager {
     /// The command layer (and with it the navigation world's events) runs even when no agent is active: events
     /// reported while every bot is dead or before the first spawn (a level's load) reach the nav world.
     fn begin_tick(&mut self, world: &WorldView<'_>) {
+        // Last tick's own-agent cues and team spots become what perception reads this tick (every observer sees
+        // the same, whatever the agents' order).
+        for (e, c) in std::mem::take(&mut self.next_cues) {
+            self.cues.insert(e, c);
+        }
+        for (team, spots) in std::mem::take(&mut self.next_spots) {
+            self.team_spots.entry(team).or_default().extend(spots);
+        }
+        let window = self.sensor.detection.spot_window_s;
+        let dt = world.dt_seconds.max(1e-4);
+        for spots in self.team_spots.values_mut() {
+            spots.retain(|_, t| (world.tick.0.saturating_sub(t.0) as f32) * dt <= window);
+        }
         self.ensure_nav_grid(world.spatial);
         self.step_command_layer(world);
     }
@@ -1305,8 +1364,14 @@ impl AgentController for TacticalAgentManager {
         }
 
         // 1. Update non-omniscient BeliefState from local sensors + squad radio reports.
+        let ctx = PerceptionContext {
+            concealment: self.concealment.as_ref(),
+            grass: self.grass_view,
+            cues: Some(&self.cues),
+            spots: self.team_spots.get(&my_faction),
+        };
         st.belief
-            .update(agent.entity_id, my_faction, &self.sensor, world);
+            .update_with(agent.entity_id, my_faction, &self.sensor, world, &ctx);
         for rep_contact in shared_contacts {
             st.belief.ingest_report(rep_contact, world.tick);
         }
@@ -1549,11 +1614,29 @@ impl AgentController for TacticalAgentManager {
         }
 
         if let Some(threat) = primary {
+            // Concealment costs aim (round BOT-17): wider spread, a longer settle before the first shot.
+            let det = &self.sensor.detection;
+            st.aimer.set_target_concealment(
+                st.belief.concealment_of(threat.entity_id),
+                det.aim_spread_per_conc,
+                det.settle_s_per_conc,
+            );
+            // A target lost from sight is suppressed where it was last seen, for a while.
+            let lost_age_s =
+                world.tick.0.saturating_sub(threat.last_sensed_tick.0) as f32 * world.dt_seconds;
+            let suppress_lost = !threat.currently_visible
+                && threat.source == ContactSource::Visual
+                && lost_age_s <= det.lost_suppress_s;
+            let lead_vel = if threat.currently_visible {
+                threat.last_known_vel
+            } else {
+                Vec3::ZERO
+            };
             let (aim_dir, ready_to_fire) = st.aimer.track_target(
                 threat.entity_id,
                 my_pos,
                 threat.last_known_pos,
-                threat.last_known_vel,
+                lead_vel,
                 world.tick,
                 world.dt_seconds,
                 st.weapon.suppression,
@@ -1565,7 +1648,7 @@ impl AgentController for TacticalAgentManager {
                 active_order.map(|o| o.mission),
                 Some(MissionType::SuppressArea { .. })
             );
-            if (threat.currently_visible || suppress_order)
+            if (threat.currently_visible || suppress_order || suppress_lost)
                 && allowed_to_fire
                 && ready_to_fire
                 && st.weapon.try_fire()
@@ -2054,8 +2137,12 @@ impl AgentController for TacticalAgentManager {
             }
             intents.intent.target_entity = primary.map(|p| p.entity_id);
         }
-        if primary.is_some_and(|p| p.currently_visible) {
+        if let Some(p) = primary.filter(|p| p.currently_visible) {
             intents.engagement.spot_target = true;
+            self.next_spots
+                .entry(my_faction)
+                .or_default()
+                .insert(p.entity_id, world.tick);
         }
 
         // Synthesize vehicle/aircraft control axes when operating in non-foot locomotion domains.
@@ -2120,6 +2207,27 @@ impl AgentController for TacticalAgentManager {
                 stuck: st.follower.is_stuck(),
             });
         }
+
+        // This agent as others will see it next tick (round BOT-17).
+        let prev_fire = self.cues.get(&agent.entity_id).and_then(|c| c.last_fire);
+        self.next_cues.insert(
+            agent.entity_id,
+            TargetCue {
+                stance: Some(if intents.locomotion.prone {
+                    Stance::Prone
+                } else if intents.locomotion.crouch {
+                    Stance::Crouched
+                } else {
+                    Stance::Standing
+                }),
+                last_fire: if intents.engagement.fire_primary || intents.engagement.fire_secondary {
+                    Some(world.tick)
+                } else {
+                    prev_fire
+                },
+                sprinting: intents.locomotion.sprint,
+            },
+        );
 
         intents.into_command(agent.agent_id, agent.entity_id)
     }

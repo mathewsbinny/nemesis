@@ -5,6 +5,7 @@
 pub mod channels;
 pub mod combat;
 pub mod command;
+pub mod concealment;
 pub mod decision;
 pub mod domains;
 pub mod game_squad;
@@ -26,6 +27,10 @@ pub use combat::{NavAgentStatus, TacticalAgentManager, TacticalIntent, find_cove
 pub use command::{
     CommandGraph, CommandNode, MissionType, Order, OrderProgress, OrderRequest, Report, ReportKind,
     RulesOfEngagement, SituationPicture, SubordinateStatus,
+};
+pub use concealment::{
+    ConcealmentGrid, ConcealmentParts, FoliageVolume, GrassView, GroundCover, SightLine,
+    concealment,
 };
 pub use decision::{Brain, TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
 pub use domains::{
@@ -49,7 +54,10 @@ pub use motor::{
     HUMAN_MIN_REACTION_TICKS, MAX_EFFECTIVE_SKILL, MAX_MATCH_FORM_ABS, MAX_MOMENTUM_ABS,
     MIN_EFFECTIVE_SKILL, SkillProfile, SkillTier, WeaponTracker,
 };
-pub use perception::{BeliefState, ContactRecord, ContactSource, SensorConfig};
+pub use perception::{
+    BeliefState, ContactRecord, ContactSource, Detection, DetectionConfig, PerceptionContext,
+    SensorConfig, Stance, TargetCue,
+};
 pub use perch::{PerchBoard, PerchState, PerchTuning, RelocateReason, seed_perch_memory};
 pub use spread::{
     ApproachSlot, CrowdingMap, LaneChoice, NavTuning, ObjectiveSlots, TacticalOverlay, ThreatZone,

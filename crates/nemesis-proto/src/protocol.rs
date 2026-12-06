@@ -12,9 +12,11 @@ pub struct ProtocolVersion {
 
 /// Current `nemesis-proto` contract version.
 ///
-/// History: 0.1 initial contract; 0.2 adds `WorldEvent::Nav` (recorded navigation-world events, round CW12).
+/// History: 0.1 initial contract; 0.2 adds `WorldEvent::Nav` (recorded navigation-world events, round CW12); 0.3
+/// adds the entity flags `SPRINTING`, `FIRING` and `SPOTTED` (concealment cues, round BOT-17; older readers ignore
+/// unknown flag bits).
 /// Readers accept any minor of their major; a 0.1 reader rejects a 0.2 stream only if it carries a `Nav` event.
-pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 0, minor: 2 };
+pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 0, minor: 3 };
 
 /// Locomotion domain of an entity (supports combined arms without hardcoding unit types).
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Default, Debug)]
@@ -58,6 +60,12 @@ impl EntityStateFlags {
     pub const CROUCHED: Self = Self(1 << 2);
     pub const PRONE: Self = Self(1 << 3);
     pub const IN_VEHICLE: Self = Self(1 << 4);
+    /// Sprinting (protocol 0.3, round BOT-17: cuts grass concealment).
+    pub const SPRINTING: Self = Self(1 << 5);
+    /// Fired within the last moments (protocol 0.3: reveals a concealed shooter).
+    pub const FIRING: Self = Self(1 << 6);
+    /// Marked by an enemy spot (protocol 0.3: the 3D spot marker its enemies see).
+    pub const SPOTTED: Self = Self(1 << 7);
 
     #[inline]
     pub const fn contains(self, other: Self) -> bool {

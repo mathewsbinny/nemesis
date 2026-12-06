@@ -257,25 +257,27 @@ fn leader_incapacitation_triggers_automatic_succession() {
     let bounds = Aabb::new(Vec3::new(-20.0, -20.0, 0.0), Vec3::new(20.0, 20.0, 5.0));
     let mut arena = SimArena::new(bounds, 1.0 / 30.0);
 
-    // Agent 0 (Leader, low HP) and Agent 1 (Subordinate, healthy) facing an enemy.
+    // Agent 0 (Leader, low HP) and Agent 1 (Subordinate, healthy) with an enemy behind them.
     let leader_ent = arena.spawn_entity(
         FactionId(1),
         LocomotionDomain::Foot,
-        Vec3::new(-6.0, 0.0, 1.0),
+        Vec3::new(6.0, 0.0, 1.0),
         20.0, // Dies on first hit
         true,
     );
     arena.spawn_entity(
         FactionId(1),
         LocomotionDomain::Foot,
-        Vec3::new(-12.0, 4.0, 1.0),
+        Vec3::new(12.0, 4.0, 1.0),
         100.0,
         true,
     );
+    // The enemy faces the squad's backs (agents start aiming along +x). Since BOT-17 sight is a detection meter:
+    // a target behind an agent's back takes 0.3 s to notice, so the side that faces the other wins the duel.
     arena.spawn_entity(
         FactionId(2),
         LocomotionDomain::Foot,
-        Vec3::new(6.0, 0.0, 1.0),
+        Vec3::new(-6.0, 0.0, 1.0),
         100.0,
         true,
     );
@@ -287,7 +289,7 @@ fn leader_incapacitation_triggers_automatic_succession() {
             victim: leader_ent,
             attacker: Some(EntityId::new(2, 0)),
             amount: 20.0,
-            impact_pos: Vec3::new(-6.0, 0.0, 1.0),
+            impact_pos: Vec3::new(6.0, 0.0, 1.0),
         }],
     });
 

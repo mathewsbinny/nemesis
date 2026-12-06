@@ -1,9 +1,20 @@
 //! Non-omniscient per-agent perception and decaying belief state.
+//!
+//! Sight is gradual (round BOT-17): a target that passes range, field of view and line of sight fills a detection
+//! meter per observer-target pair; it becomes a visible contact when the meter is full. The fill rate falls with
+//! distance, with the angle off the view centre and with concealment (grass and foliage, [`crate::concealment`]);
+//! movement, sprinting, firing, a team spot and having just shot this observer cut the concealment. A detected
+//! target stays tracked through brief breaks and is lost after [`DetectionConfig::lose_s`] unseen; its contact keeps
+//! the last-known position (suppressive fire, investigation).
 
 use std::collections::BTreeMap;
 
 use nemesis_core::WorldView;
-use nemesis_proto::{EntityId, EntityStateFlags, FactionId, Tick, Vec3, WorldEvent};
+use nemesis_proto::{
+    EntityId, EntityStateFlags, FactionId, LocomotionDomain, Tick, Vec3, WorldEvent,
+};
+
+use crate::concealment::{ConcealmentGrid, GrassView, SightLine, concealment};
 
 /// Sensory capabilities of an individual agent.
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -16,6 +27,8 @@ pub struct SensorConfig {
     pub hearing_range: f32,
     /// Number of ticks before an unobserved contact decays to zero confidence.
     pub memory_decay_ticks: u64,
+    /// Gradual detection and concealment (round BOT-17).
+    pub detection: DetectionConfig,
 }
 
 impl Default for SensorConfig {
@@ -25,8 +38,169 @@ impl Default for SensorConfig {
             vision_cos_half_fov: 0.25, // ~151 deg total horizontal FOV
             hearing_range: 45.0,
             memory_decay_ticks: 150, // 5 seconds at 30 Hz
+            detection: DetectionConfig::default(),
         }
     }
+}
+
+/// Body stance (visible height of a target, eye height of an observer).
+#[derive(Copy, Clone, Eq, PartialEq, Default, Debug)]
+pub enum Stance {
+    #[default]
+    Standing,
+    Crouched,
+    Prone,
+}
+
+impl Stance {
+    /// From the host's entity flags.
+    pub fn of_flags(f: EntityStateFlags) -> Self {
+        if f.contains(EntityStateFlags::PRONE) {
+            Self::Prone
+        } else if f.contains(EntityStateFlags::CROUCHED) {
+            Self::Crouched
+        } else {
+            Self::Standing
+        }
+    }
+}
+
+/// Detection meter and concealment settings. Times in seconds, distances in metres.
+///
+/// DICE sources (BFBC2 PC, campaign AI data): reaction 0.1-0.2 s when ready (`open_detect_s`), a 15 deg central
+/// vision cone (`central_cone_deg`), unseen targets lost after 1 s (`lose_s`). The rest is Nemesis's own tuning
+/// (DICE's AI had no grass, stance or concealment rules).
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct DetectionConfig {
+    /// Time to detect an exposed target near the observer at the view centre.
+    pub open_detect_s: f32,
+    /// Extra detect time at the vision range, as a multiple of `open_detect_s` (grows with distance squared).
+    pub far_time_mult: f32,
+    /// Half-angle of the central cone with no angle penalty, degrees.
+    pub central_cone_deg: f32,
+    /// Extra detect time at the edge of the field of view, as a multiple (linear from the cone).
+    pub edge_time_mult: f32,
+    /// Below this exposure (`1 - concealment`) an undetected target does not fill the meter at all.
+    pub min_exposure: f32,
+    /// Below this exposure a detected target is not tracked (it is lost after `lose_s`).
+    pub track_min_exposure: f32,
+    /// Time unseen before a detected target is lost (the meter drains over this time).
+    pub lose_s: f32,
+    /// Visible height of a standing / crouched / prone soldier.
+    pub body_height: [f32; 3],
+    /// Eye height of a standing / crouched / prone observer.
+    pub eye_height: [f32; 3],
+    /// Grass on the last metres of the sight line counts.
+    pub line_m: f32,
+    /// Optical density per metre of full-density grass under the ray.
+    pub line_k: f32,
+    /// Concealment multiplier for a moving target (speed above `move_speed`).
+    pub cut_moving: f32,
+    /// Concealment multiplier for a sprinting target (speed above `sprint_speed`, or the host's flag).
+    pub cut_sprinting: f32,
+    /// Concealment multiplier for a target that fired within `fire_window_s`.
+    pub cut_firing: f32,
+    /// Concealment multiplier for a target the observer's team has spotted within `spot_window_s`.
+    pub cut_spotted: f32,
+    /// Concealment multiplier for a target that hit this observer within `shot_window_s`.
+    pub cut_shot_me: f32,
+    /// Moving above this speed, m/s.
+    pub move_speed: f32,
+    /// Sprinting above this speed, m/s (BFBC2 soldiers sprint at about 6.3 m/s, run at 3.5 m/s).
+    pub sprint_speed: f32,
+    /// How long a shot counts as "firing".
+    pub fire_window_s: f32,
+    /// How long a team spot lasts.
+    pub spot_window_s: f32,
+    /// How long "just shot me" lasts.
+    pub shot_window_s: f32,
+    /// Aim spread multiplier per unit of concealment (`1 + aim_spread_per_conc * c`).
+    pub aim_spread_per_conc: f32,
+    /// Extra settle time before firing per unit of concealment.
+    pub settle_s_per_conc: f32,
+    /// A visually lost contact is still suppressed at its last-known position for this long.
+    pub lost_suppress_s: f32,
+}
+
+impl Default for DetectionConfig {
+    fn default() -> Self {
+        Self {
+            open_detect_s: 0.1,
+            far_time_mult: 2.0,
+            central_cone_deg: 15.0,
+            edge_time_mult: 2.0,
+            min_exposure: 0.2,
+            track_min_exposure: 0.08,
+            lose_s: 1.0,
+            body_height: [1.8, 1.15, 0.45],
+            eye_height: [1.6, 1.0, 0.35],
+            line_m: 8.0,
+            line_k: 0.45,
+            cut_moving: 0.75,
+            cut_sprinting: 0.35,
+            cut_firing: 0.1,
+            cut_spotted: 0.25,
+            cut_shot_me: 0.0,
+            move_speed: 0.6,
+            sprint_speed: 5.0,
+            fire_window_s: 2.0,
+            spot_window_s: 7.0,
+            shot_window_s: 3.0,
+            aim_spread_per_conc: 2.0,
+            settle_s_per_conc: 0.6,
+            lost_suppress_s: 3.0,
+        }
+    }
+}
+
+impl DetectionConfig {
+    fn stance_index(s: Stance) -> usize {
+        match s {
+            Stance::Standing => 0,
+            Stance::Crouched => 1,
+            Stance::Prone => 2,
+        }
+    }
+
+    /// Seconds to fill the meter for a fully exposed target at `dist` and `cos_off` (cosine of the angle off the
+    /// view centre).
+    pub fn open_time_s(&self, sensor: &SensorConfig, dist: f32, cos_off: f32) -> f32 {
+        let r = (dist / sensor.vision_range.max(1.0)).clamp(0.0, 1.0);
+        let dist_mult = 1.0 + self.far_time_mult.max(0.0) * r * r;
+        let off = cos_off.clamp(-1.0, 1.0).acos();
+        let cone = self.central_cone_deg.to_radians();
+        let edge = sensor.vision_cos_half_fov.clamp(-1.0, 1.0).acos();
+        let angle_mult = if off <= cone || edge <= cone {
+            1.0
+        } else {
+            1.0 + self.edge_time_mult.max(0.0) * ((off - cone) / (edge - cone)).clamp(0.0, 1.0)
+        };
+        self.open_detect_s.max(1e-3) * dist_mult * angle_mult
+    }
+}
+
+/// What the observer's side knows about a target's actions this tick (own agents' commands).
+#[derive(Copy, Clone, PartialEq, Eq, Default, Debug)]
+pub struct TargetCue {
+    /// Stance (Nemesis's own agents; the host's flags otherwise).
+    pub stance: Option<Stance>,
+    /// Last tick the target fired.
+    pub last_fire: Option<Tick>,
+    /// Sprinting.
+    pub sprinting: bool,
+}
+
+/// The world-level inputs of gradual sight, shared by every observer this tick.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct PerceptionContext<'a> {
+    /// The level's ground cover and foliage (none: no grass anywhere).
+    pub concealment: Option<&'a ConcealmentGrid>,
+    /// The human's grass settings.
+    pub grass: GrassView,
+    /// Cues of Nemesis's own agents, by entity.
+    pub cues: Option<&'a BTreeMap<EntityId, TargetCue>>,
+    /// Targets the observer's team spotted, and when.
+    pub spots: Option<&'a BTreeMap<EntityId, Tick>>,
 }
 
 /// How a contact was most recently sensed.
@@ -52,12 +226,40 @@ pub struct ContactRecord {
     pub threat_score: f32,
 }
 
+/// One observer's detection state of one target.
+#[derive(Copy, Clone, PartialEq, Debug, Default)]
+pub struct Detection {
+    /// The meter, `0..=1`.
+    pub meter: f32,
+    /// Detected (the meter filled, and has not drained since).
+    pub detected: bool,
+    /// The target's concealment the last time it was in sight geometry (after cues).
+    pub concealment: f32,
+}
+
 /// Per-agent belief state: tracks only sensed or reported contacts, never raw ground truth.
 #[derive(Clone, Default, Debug)]
 pub struct BeliefState {
     contacts: BTreeMap<EntityId, ContactRecord>,
+    detections: BTreeMap<EntityId, Detection>,
+    /// Who hit this agent, and when.
+    shot_by: BTreeMap<EntityId, Tick>,
+    /// Gunfire heard, by shooter, and when.
+    heard_fire: BTreeMap<EntityId, Tick>,
     last_damaged_tick: Option<Tick>,
     last_damage_from: Option<Vec3>,
+}
+
+fn within(now: Tick, t: Option<Tick>, window_s: f32, dt: f32) -> bool {
+    t.is_some_and(|t| (now.0.saturating_sub(t.0) as f32) * dt.max(1e-4) <= window_s)
+}
+
+/// Everything about one target that its concealment depends on.
+struct TargetView {
+    id: EntityId,
+    feet: Vec3,
+    vel: Vec3,
+    flags: EntityStateFlags,
 }
 
 impl BeliefState {
@@ -65,7 +267,7 @@ impl BeliefState {
         Self::default()
     }
 
-    /// Updates this agent's belief state from visual, auditory, and damage stimuli.
+    /// Updates this agent's belief state from visual, auditory, and damage stimuli (no ground cover).
     pub fn update(
         &mut self,
         self_entity: EntityId,
@@ -73,17 +275,63 @@ impl BeliefState {
         sensor: &SensorConfig,
         world: &WorldView<'_>,
     ) {
+        self.update_with(
+            self_entity,
+            self_faction,
+            sensor,
+            world,
+            &PerceptionContext::default(),
+        );
+    }
+
+    /// Updates this agent's belief state: gradual sight with concealment, hearing, damage.
+    pub fn update_with(
+        &mut self,
+        self_entity: EntityId,
+        self_faction: FactionId,
+        sensor: &SensorConfig,
+        world: &WorldView<'_>,
+        ctx: &PerceptionContext<'_>,
+    ) {
         let Some(self_tf) = world.components.transforms.get(self_entity) else {
             return;
         };
         let my_pos = self_tf.position;
         let forward = Vec3::new(self_tf.yaw_rad.cos(), self_tf.yaw_rad.sin(), 0.0);
+        let det = &sensor.detection;
+        let dt = world.dt_seconds.max(1e-4);
+        let now = world.tick;
+
+        // 0. Who shot this agent, whose gunfire it heard (concealment cuts, this tick included).
+        for event in world.events {
+            match *event {
+                WorldEvent::DamageTaken {
+                    victim,
+                    attacker: Some(att),
+                    ..
+                } if victim == self_entity => {
+                    self.shot_by.insert(att, now);
+                }
+                WorldEvent::SoundEmitted {
+                    source: Some(src),
+                    loudness,
+                    ..
+                } if loudness >= 0.5 && src != self_entity => {
+                    self.heard_fire.insert(src, now);
+                }
+                _ => {}
+            }
+        }
+        self.shot_by
+            .retain(|_, t| within(now, Some(*t), det.shot_window_s, dt));
+        self.heard_fire
+            .retain(|_, t| within(now, Some(*t), det.fire_window_s, dt));
 
         // 1. Decay existing contacts and reset visibility flags.
         let mut expired = Vec::new();
         for (&id, rec) in &mut self.contacts {
             rec.currently_visible = false;
-            let age = world.tick.0.saturating_sub(rec.last_sensed_tick.0);
+            let age = now.0.saturating_sub(rec.last_sensed_tick.0);
             if age >= sensor.memory_decay_ticks {
                 expired.push(id);
             } else if age > 0 {
@@ -95,7 +343,25 @@ impl BeliefState {
             self.contacts.remove(&id);
         }
 
-        // 2. Visual sweep using 0-tick local SpatialProxy LOS + FOV + range.
+        let my_flags = world
+            .components
+            .flags
+            .get(self_entity)
+            .copied()
+            .unwrap_or(EntityStateFlags::NONE);
+        let my_stance = ctx
+            .cues
+            .and_then(|c| c.get(&self_entity))
+            .and_then(|c| c.stance)
+            .unwrap_or_else(|| Stance::of_flags(my_flags));
+        let eye = Vec3::new(
+            my_pos.x,
+            my_pos.y,
+            my_pos.z + det.eye_height[DetectionConfig::stance_index(my_stance)],
+        );
+
+        // 2. Visual sweep: range + FOV + LOS, then the detection meter.
+        let drain = dt / det.lose_s.max(1e-3);
         for (other_id, other_tf) in world.components.transforms.sorted_entries() {
             if other_id == self_entity {
                 continue;
@@ -108,6 +374,7 @@ impl BeliefState {
                 .unwrap_or(EntityStateFlags::NONE);
             if !flags.contains(EntityStateFlags::ALIVE) {
                 self.contacts.remove(&other_id);
+                self.detections.remove(&other_id);
                 continue;
             }
             let other_faction = world.components.factions.get(other_id).copied();
@@ -118,23 +385,61 @@ impl BeliefState {
 
             let delta = other_tf.position - my_pos;
             let dist = delta.length();
-            if dist > sensor.vision_range || dist < 1e-4 {
-                continue;
+            let mut geom = dist <= sensor.vision_range && dist >= 1e-4;
+            let mut cos_off = 1.0;
+            if geom {
+                let dir = delta.scale(1.0 / dist);
+                let flat_dir = Vec3::new(dir.x, dir.y, 0.0).normalize_or_zero();
+                cos_off = flat_dir.dot(forward);
+                geom = cos_off >= sensor.vision_cos_half_fov
+                    && world.spatial.has_line_of_sight(my_pos, other_tf.position);
             }
 
-            let dir = delta.scale(1.0 / dist);
-            let flat_dir = Vec3::new(dir.x, dir.y, 0.0).normalize_or_zero();
-            if flat_dir.dot(forward) < sensor.vision_cos_half_fov {
-                continue;
+            let vel = world
+                .components
+                .velocities
+                .get(other_id)
+                .copied()
+                .unwrap_or(Vec3::ZERO);
+            let mut d = self.detections.get(&other_id).copied().unwrap_or_default();
+            let mut sensed = false;
+            if geom {
+                let target = TargetView {
+                    id: other_id,
+                    feet: other_tf.position,
+                    vel,
+                    flags,
+                };
+                let c = self.target_concealment(&target, eye, world, ctx, det);
+                d.concealment = c;
+                let exposure = 1.0 - c;
+                let need = if d.detected {
+                    det.track_min_exposure
+                } else {
+                    det.min_exposure
+                };
+                if exposure >= need {
+                    sensed = true;
+                    if d.detected {
+                        d.meter = 1.0;
+                    } else {
+                        let t = det.open_time_s(sensor, dist, cos_off);
+                        d.meter += dt / t * exposure * exposure;
+                        if d.meter >= 1.0 {
+                            d.meter = 1.0;
+                            d.detected = true;
+                        }
+                    }
+                }
+            }
+            if !sensed {
+                d.meter = (d.meter - drain).max(0.0);
+                if d.meter <= 0.0 {
+                    d.detected = false;
+                }
             }
 
-            if world.spatial.has_line_of_sight(my_pos, other_tf.position) {
-                let vel = world
-                    .components
-                    .velocities
-                    .get(other_id)
-                    .copied()
-                    .unwrap_or(Vec3::ZERO);
+            if sensed && d.detected {
                 let threat = compute_threat_score(dist, 1.0, true, sensor.vision_range);
                 self.contacts.insert(
                     other_id,
@@ -143,13 +448,18 @@ impl BeliefState {
                         faction: other_faction,
                         last_known_pos: other_tf.position,
                         last_known_vel: vel,
-                        last_sensed_tick: world.tick,
+                        last_sensed_tick: now,
                         confidence: 1.0,
                         currently_visible: true,
                         source: ContactSource::Visual,
                         threat_score: threat,
                     },
                 );
+            }
+            if d.meter > 0.0 || d.detected {
+                self.detections.insert(other_id, d);
+            } else {
+                self.detections.remove(&other_id);
             }
         }
 
@@ -177,7 +487,7 @@ impl BeliefState {
                             faction: world.components.factions.get(src_id).copied(),
                             last_known_pos: position,
                             last_known_vel: Vec3::ZERO,
-                            last_sensed_tick: world.tick,
+                            last_sensed_tick: now,
                             confidence: 0.65,
                             currently_visible: false,
                             source: ContactSource::Auditory,
@@ -185,7 +495,7 @@ impl BeliefState {
                         });
                         if !entry.currently_visible {
                             entry.last_known_pos = position;
-                            entry.last_sensed_tick = world.tick;
+                            entry.last_sensed_tick = now;
                             entry.confidence = entry.confidence.max(0.65);
                             entry.source = ContactSource::Auditory;
                         }
@@ -197,7 +507,7 @@ impl BeliefState {
                     impact_pos,
                     ..
                 } if victim == self_entity => {
-                    self.last_damaged_tick = Some(world.tick);
+                    self.last_damaged_tick = Some(now);
                     self.last_damage_from = Some(impact_pos);
                     if let Some(att_id) = attacker {
                         let att_pos = world
@@ -210,14 +520,14 @@ impl BeliefState {
                             faction: world.components.factions.get(att_id).copied(),
                             last_known_pos: att_pos,
                             last_known_vel: Vec3::ZERO,
-                            last_sensed_tick: world.tick,
+                            last_sensed_tick: now,
                             confidence: 0.85,
                             currently_visible: false,
                             source: ContactSource::Damage,
                             threat_score: 0.0,
                         });
                         entry.last_known_pos = att_pos;
-                        entry.last_sensed_tick = world.tick;
+                        entry.last_sensed_tick = now;
                         entry.confidence = entry.confidence.max(0.85);
                         if !entry.currently_visible {
                             entry.source = ContactSource::Damage;
@@ -238,6 +548,95 @@ impl BeliefState {
                 sensor.vision_range,
             );
         }
+    }
+
+    /// Concealment of one target from `eye` this tick, after the cues (`0` in the open).
+    fn target_concealment(
+        &self,
+        t: &TargetView,
+        eye: Vec3,
+        world: &WorldView<'_>,
+        ctx: &PerceptionContext<'_>,
+        det: &DetectionConfig,
+    ) -> f32 {
+        let Some(grid) = ctx.concealment else {
+            return 0.0;
+        };
+        let on_foot = world
+            .components
+            .domains
+            .get(t.id)
+            .copied()
+            .unwrap_or(LocomotionDomain::Foot)
+            == LocomotionDomain::Foot;
+        if !on_foot || t.flags.contains(EntityStateFlags::IN_VEHICLE) {
+            return 0.0;
+        }
+        let cue = ctx.cues.and_then(|c| c.get(&t.id)).copied();
+        let stance = cue
+            .and_then(|c| c.stance)
+            .unwrap_or_else(|| Stance::of_flags(t.flags));
+        let parts = concealment(
+            grid,
+            &ctx.grass,
+            SightLine {
+                eye,
+                feet: t.feet,
+                body_height: det.body_height[DetectionConfig::stance_index(stance)],
+            },
+            det.line_m,
+            det.line_k,
+        );
+        if parts.blocked {
+            return 1.0;
+        }
+        let mut c = parts.total;
+        let dt = world.dt_seconds;
+        let now = world.tick;
+        let speed = Vec3::new(t.vel.x, t.vel.y, 0.0).length();
+        if t.flags.contains(EntityStateFlags::SPRINTING)
+            || cue.is_some_and(|c| c.sprinting)
+            || speed >= det.sprint_speed
+        {
+            c *= det.cut_sprinting;
+        } else if speed >= det.move_speed {
+            c *= det.cut_moving;
+        }
+        if t.flags.contains(EntityStateFlags::FIRING)
+            || within(now, cue.and_then(|c| c.last_fire), det.fire_window_s, dt)
+            || within(
+                now,
+                self.heard_fire.get(&t.id).copied(),
+                det.fire_window_s,
+                dt,
+            )
+        {
+            c *= det.cut_firing;
+        }
+        if t.flags.contains(EntityStateFlags::SPOTTED)
+            || within(
+                now,
+                ctx.spots.and_then(|s| s.get(&t.id).copied()),
+                det.spot_window_s,
+                dt,
+            )
+        {
+            c *= det.cut_spotted;
+        }
+        if within(now, self.shot_by.get(&t.id).copied(), det.shot_window_s, dt) {
+            c *= det.cut_shot_me;
+        }
+        c.clamp(0.0, 1.0)
+    }
+
+    /// The detection state of a target (none: never in sight, or forgotten).
+    pub fn detection(&self, target: EntityId) -> Option<Detection> {
+        self.detections.get(&target).copied()
+    }
+
+    /// The target's concealment the last time it was in sight (`0` when unknown).
+    pub fn concealment_of(&self, target: EntityId) -> f32 {
+        self.detections.get(&target).map_or(0.0, |d| d.concealment)
     }
 
     /// Ingests a contact shared via squad/echelon radio report without overriding live visuals.
@@ -299,4 +698,21 @@ fn compute_threat_score(dist: f32, confidence: f32, visible: bool, max_range: f3
     let proximity = (1.0 - (dist / max_range.max(1.0))).clamp(0.05, 1.0);
     let vis_mult = if visible { 1.5 } else { 0.8 };
     (proximity * confidence * vis_mult).clamp(0.0, 1.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_times_follow_distance_and_angle() {
+        let s = SensorConfig::default();
+        let d = s.detection;
+        assert!((d.open_time_s(&s, 0.0, 1.0) - 0.1).abs() < 1e-6);
+        assert!((d.open_time_s(&s, 60.0, 1.0) - 0.3).abs() < 1e-5);
+        // At the FOV edge: 3x.
+        assert!((d.open_time_s(&s, 0.0, s.vision_cos_half_fov) - 0.3).abs() < 1e-4);
+        // Inside the 15 deg cone: no penalty.
+        assert!((d.open_time_s(&s, 0.0, 10f32.to_radians().cos()) - 0.1).abs() < 1e-6);
+    }
 }
