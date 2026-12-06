@@ -164,6 +164,8 @@ pub struct NavAgentStatus {
     pub perch_relocations: u32,
     pub perch_last_reason: Option<RelocateReason>,
     pub lane: Option<(ApproachSlot, u32)>,
+    /// The goal the leg executor last planned for.
+    pub goal: Option<Vec3>,
 }
 
 /// First-party autonomous tactical controller combining perception, `NavGrid2D`,
@@ -464,6 +466,7 @@ impl TacticalAgentManager {
             perch_relocations: st.perch.relocations,
             perch_last_reason: st.perch.last_reason,
             lane: st.lane,
+            goal: st.legs.goal(),
         })
     }
 
@@ -1535,6 +1538,7 @@ impl AgentController for TacticalAgentManager {
             grass: self.grass_view,
             cues: Some(&self.cues),
             spots: self.team_spots.get(&my_faction),
+            sight: self.nav_world.as_deref(),
         };
         st.belief
             .update_with(agent.entity_id, my_faction, &self.sensor, world, &ctx);

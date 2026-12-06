@@ -201,6 +201,10 @@ pub struct PerceptionContext<'a> {
     pub cues: Option<&'a BTreeMap<EntityId, TargetCue>>,
     /// Targets the observer's team spotted, and when.
     pub spots: Option<&'a BTreeMap<EntityId, Tick>>,
+    /// Exact lines of sight from the navigation world (causeway's tactical layer: terrain, walls, cover), when it
+    /// has them (round BOT-38): a target it reports hidden from the observer's eye is not seen. `None`, or a world
+    /// without sight data: only the spatial proxy's obstacles block sight.
+    pub sight: Option<&'a dyn nemesis_nav::NavWorld>,
 }
 
 /// How a contact was most recently sensed.
@@ -392,7 +396,8 @@ impl BeliefState {
                 let flat_dir = Vec3::new(dir.x, dir.y, 0.0).normalize_or_zero();
                 cos_off = flat_dir.dot(forward);
                 geom = cos_off >= sensor.vision_cos_half_fov
-                    && world.spatial.has_line_of_sight(my_pos, other_tf.position);
+                    && world.spatial.has_line_of_sight(my_pos, other_tf.position)
+                    && self.sight_clear(other_id, other_tf.position, flags, eye, ctx, det);
             }
 
             let vel = world
@@ -548,6 +553,33 @@ impl BeliefState {
                 sensor.vision_range,
             );
         }
+    }
+
+    /// Whether the navigation world's sight lines (when it has them) let `eye` see the target's upper body.
+    fn sight_clear(
+        &self,
+        target: EntityId,
+        feet: Vec3,
+        flags: EntityStateFlags,
+        eye: Vec3,
+        ctx: &PerceptionContext<'_>,
+        det: &DetectionConfig,
+    ) -> bool {
+        let Some(nav) = ctx.sight else {
+            return true;
+        };
+        let stance = ctx
+            .cues
+            .and_then(|c| c.get(&target))
+            .and_then(|c| c.stance)
+            .unwrap_or_else(|| Stance::of_flags(flags));
+        // the target's eye height: a human sees a head and shoulders, not the feet
+        let head = Vec3::new(
+            feet.x,
+            feet.y,
+            feet.z + det.eye_height[DetectionConfig::stance_index(stance)],
+        );
+        nav.visible(eye, head) != Some(false)
     }
 
     /// Concealment of one target from `eye` this tick, after the cues (`0` in the open).
