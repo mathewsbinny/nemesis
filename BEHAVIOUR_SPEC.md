@@ -1,0 +1,245 @@
+# Bot Behaviour Specification
+
+This document says how Nemesis bots must behave: the rules every behaviour obeys, what each layer does today, and
+what each layer is planned to do. [AI_ARCHITECTURE.md](AI_ARCHITECTURE.md) describes how the code is organised;
+[INTEGRATION.md](INTEGRATION.md) describes what a host sends and receives. This document is the behaviour contract
+that sits between them.
+
+Nemesis is engine- and game-independent ([DESIGN_PRINCIPLES.md](DESIGN_PRINCIPLES.md)), so everything here is
+written in terms of observations, events and commands. A host decides what those map to in its game. The
+battlefield-opfor host's game-specific rules (eras, modes, user rulings) are in its own document,
+`docs/engine/bots.md`.
+
+Each section marks its parts **built** (in `main`, tested) or **planned** (specified, not yet built).
+
+---
+
+## 1. Behaviour rules
+
+These rules hold for every layer, every difficulty and every game mode. A change that breaks one is a bug.
+
+1. **Never omniscient.** A bot knows only what a human in its seat could know:
+   - what it has seen, heard, or been told;
+   - what the game shows every player (objective ownership, scores, the host's spot and minimap rules for that mode).
+
+   It never reads true positions of unseen enemies, never sees through walls or opaque cover, and never knows the
+   map-wide picture beyond those channels. This applies to commanders too.
+2. **Never perfect.** Reaction time, aim and tactical judgement vary per bot and per difficulty, and are always
+   bounded by human-like limits: no instant reactions, no frame-perfect tracking, no perfect recoil control, no
+   flawless decisions. Higher difficulty moves a bot along that range; it never removes the limits.
+3. **Honest difficulty.** Difficulty only changes reaction time, aim skill and tactical skill. It never grants extra
+   information, health, damage or spawns.
+4. **Deterministic.** The same inputs and seed give the same behaviour, so every match can be replayed and every
+   behaviour can be tested in `nemesis-sim`.
+5. **Human-first.** Bots exist to make offline play feel like playing with and against people. When a choice is
+   between "optimal" and "plausible for a human player", choose plausible.
+
+An honesty audit (planned, §10) turns rules 1–3 into a test that fails when any bot input is not observable to a
+human in that seat.
+
+---
+
+## 2. Layers at a glance
+
+| Layer | Owns | Section |
+|---|---|---|
+| Perception | what an agent sees and hears, and how sure it is | §3 |
+| Knowledge sharing | how information moves between agents and up the chain | §4 |
+| Individual combat | targeting, aim, firing, suppression | §5 |
+| Movement | routes, cover, stance, combat movement | §6 |
+| Squad | roles, fire and manoeuvre, requests | §7 |
+| Commander | the team plan, force allocation, pacing | §8 |
+| Personality | per-bot traits shaping every layer above | §9 |
+| Difficulty and modes | parameter bands per difficulty and per game mode | §10 |
+| Learning | what bots remember within and across sessions | §11 |
+| Vehicles | seats, boarding, driving, guns, rides | §12 |
+
+---
+
+## 3. Perception
+
+### 3.1 Sight — built
+- Line of sight, field of view and range gate every observation. Rays pass only through see-through material;
+  opaque cover blocks them.
+- Seeing is not instant. Each observer–target pair fills a **detection meter**. The fill time grows with distance
+  and with the angle off the centre of view (a narrow central cone sees fastest), and shrinks with the target's
+  exposure. Reaction to a fully exposed target in the central cone is about 0.1 s.
+- **Concealment.** A per-level concealment grid (ground cover height and density, foliage volumes) slows the meter:
+  the target's stance against the grass height where it stands, and grass on the last 8 m of the sight line. It
+  only applies within the human's grass draw distance (the host provides it), so hiding works the same in both
+  directions.
+- **Cues that cut concealment:** movement, sprinting, firing, a team spot marker on the target, and the target
+  having just hit the observer.
+- A contact unseen for about 1 s is **lost**: the agent keeps a last-known position and may fire suppressively at
+  it for up to 3 s.
+- **Planned:** camouflage and lighting (uniform contrast against the background, shadow and light level, motion,
+  weaker peripheral vision).
+
+### 3.2 Hearing — partly built
+- **Built:** a hearing range per agent.
+- **Planned:** sounds become fuzzy cues. Footsteps (by stance and speed), gunfire (suppressed or not), explosions
+  and vehicles give a bearing and a rough range with error, not a position. The agent investigates (approaches,
+  checks corners) and then forgets. Where the host's game shows every player a cue (for example, a minimap marker for
+  unsuppressed fire), bots get the same cue under the same rule, and not where the mode hides it.
+
+### 3.3 Belief and probability maps — partly built
+- **Built:** each agent holds a belief state of contacts with confidence that decays over time.
+- **Planned:** when a contact is lost, the team keeps an **occupancy map** (after Damián Isla's technique): the
+  last-known point is spread over walkable space each tick at the target's plausible speed, cells a friendly agent can
+  see are cleared, and searches go to the likeliest cells that can be checked. Sounds and callouts re-seed it. The
+  target's true position is never used.
+
+---
+
+## 4. Knowledge sharing
+
+- **Built:** a unit's situation picture is fused only from its members' reports; orders and reports travel through
+  the command graph with tick-stamped delivery.
+- **Planned (no hive mind):** information reaches squadmates only through a **callout**, with a short delay, to
+  agents in earshot or on the squad radio. Reports to the commander take longer. Knowledge decays. Callouts are also
+  what the host plays as voice lines, so what the player hears is what the bots learn.
+
+---
+
+## 5. Individual combat
+
+- **Built:** target selection by threat; an aimer with spread and settle time that grow with concealment; first-shot
+  handling; suppressive fire at lost contacts.
+- **Planned — human-like aim:**
+  - a reaction delay drawn from the bot's skill;
+  - a flick that overshoots and settles;
+  - tracking error that grows with the target's angular speed;
+  - a turn-rate limit;
+  - imperfect recoil compensation from the weapon's own data;
+  - burst length by range;
+  - leading with error;
+  - body-first aim, with headshots by skill;
+  - flinching when hit.
+- **Planned — attack tokens and first-shot fairness.** Only a few agents fully commit to shooting one target at a
+  time; the rest reposition, suppress or flank. First shots at an unaware target tend to miss and give away the
+  shooter's direction. This applies between bots as well, so matches stay even. Acceptance: a human's time-to-death
+  stays within the range seen in human-versus-human play.
+- **Planned — use of destruction:** fire through penetrable cover by material, remove cover hiding a known enemy,
+  bring down structures holding an objective, breach walls to open routes, leave structures about to collapse. The
+  host supplies destruction state.
+
+---
+
+## 6. Movement
+
+- **Built:** navigation through the host's `NavWorld` (polygon A* with deterministic tie-breaks, string pulling);
+  steering with separation; cover-slot deconfliction; vantage points and perches; stuck-escape memory; legs that use
+  the host's movement commands (including jumps and seats).
+- **Planned — move like a player:**
+  - strafing in fights;
+  - stance driven by a suppression meter (crouch or prone under fire);
+  - sprinting from cover to cover;
+  - reloading and healing behind cover first;
+  - backing off when hurt;
+  - route variety (per-bot cost noise, flank lanes, learned danger) instead of one shortest path.
+
+---
+
+## 7. Squad
+
+- **Built:** fix-and-flank and role allocation; cover-slot deconfliction; game squads mirrored from the host. Only a
+  squad's own leader can order it; a human leader's order overrides the team plan; a bot leader hands the lead to a
+  human who joins (host switch). Each team has a request board (medic, ammo, repair, ride).
+- **Planned — fire and manoeuvre:**
+  - a base of fire suppresses known or probable positions;
+  - a manoeuvre element bounds between cover;
+  - an overwatch covers whoever is moving;
+  - timing is coordinated through callouts;
+  - suppression pins targets.
+
+---
+
+## 8. Commander
+
+The commander is a simulated team-level planner: not a bot, not a player character. It obeys rule 1: its picture
+comes only from its team's reports, plus what the game shows everyone (objective ownership).
+
+### 8.1 Built
+- One theatre commander per team, above platoons (optional) and squads. It replans about once a second.
+- It scores every objective from:
+  - strategic value;
+  - ownership (threatened friendly objectives score highest, then neutral, then enemy-held; safe friendly objectives
+    barely count);
+  - contested state;
+  - threat around it, from the team's reported contacts;
+  - the opponent model's learned enemy pressure.
+- It deals its subordinates over the ranked list in order, ordering them to hold what the team owns and to assault
+  the rest. Game squads use the same ranking, so the team has one plan.
+- The platoon layer (main effort, supporting effort, a reserve committed when a squad reports heavy contact) exists
+  but a host may choose not to create platoons.
+- Orders carry priority, acceptable risk and rules of engagement; today these are fixed values.
+
+### 8.2 Known limits
+- Allocation is round-robin over the ranking, not based on estimated enemy strength against the team's own.
+- No awareness of tickets, time, or mode state.
+- No reserve or regroup at commander level when no platoons exist.
+- Order delivery is nearly instant (a few ticks); realistic delays are planned with §4.
+
+### 8.3 Planned
+- **Force allocation:** send squads where the estimated enemy strength needs them, keep a reserve, and vary priority
+  and risk with the situation and the mode's state.
+- **Pacing director:** the commander shapes only its own team's tempo: regroup and push in waves, surge when the
+  mode's state calls for it, and quiet lulls. It never spawns enemies behind a player and never uses information its
+  team does not have.
+
+---
+
+## 9. Personality — planned
+
+Each bot gets traits seeded from its identity (deterministic for replays) and drawn from distributions set by
+difficulty: aggression, patience, accuracy, reaction, risk tolerance, preferred kit and weapon, squad cohesion.
+Traits weight every other layer, so a match holds rushers, careful flankers, medics who revive, and snipers who hold
+a position.
+
+An optional later step learns trait settings from the human's own play (routes, ranges, aggression, kit use), as
+parameters for these systems, not as neural networks.
+
+---
+
+## 10. Difficulty, modes and the honesty audit — planned
+
+- **Difficulty presets** set the trait and skill distributions of §5 and §9. An optional adaptive mode moves them
+  within a band from the human's performance, never past rule 2's limits, and logs every adjustment.
+- **Mode profiles.** Each game mode, and its state within the match, sets parameter bands over personality, aim
+  and risk, movement, attack tokens, squad tactics and pacing, plus the mode's information rules (for example, a
+  mode with no spot markers or minimap cues gives bots none either). The host names the modes; Nemesis only applies
+  the profile it is given.
+- **Honesty audit.** A test harness checks that every input reaching an agent is observable to a human in that seat
+  under the current mode's rules, and fails on any hidden-information use.
+
+---
+
+## 11. Learning
+
+- **Built:**
+  - Tactical memory: kill zones, safe passages, human route heat, stuck escapes and perches per area. The host can
+    save and reload it across matches.
+  - A squad-tactic learner that keeps what works.
+  - The commander's opponent model of where the enemy keeps pressing.
+- **Planned:** learning on every map, with per-map success by route, adapting to a human's habits (for example,
+  counter-sniping or flanking a repeated sniping spot) from what the bots themselves experienced. The storage can be
+  reset by the player.
+
+---
+
+## 12. Vehicles
+
+- **Built:** seat path (board natively first, choose a seat, respect per-seat AI restrictions); seat takeover by a
+  human is a host option; stationary guns are claimed, manned and left; rides (a bot far from its objective requests
+  one, a friendly driver answers).
+- **Planned:** turret aim, passenger boarding of moving vehicles, vehicle choice, flying and sailing, combined arms
+  (when to take, crew and leave each vehicle, escorts, bail-out).
+
+---
+
+## 13. Testing
+
+- Every behaviour has `nemesis-sim` scenarios with fixed seeds, and replays must be byte-identical.
+- Behaviour acceptance uses measurable bands rather than single values: hit rates against distance and target
+  speed, detection times against concealment, time-to-death for a human, and route variety across rounds.
+- Live acceptance belongs to each host, at the game's full round lengths.

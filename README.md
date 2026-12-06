@@ -53,6 +53,7 @@ Over time, Nemesis aims to support:
 | [DESIGN_PRINCIPLES.md](DESIGN_PRINCIPLES.md) | Core engineering and architectural principles governing Nemesis. |
 | [AI_ARCHITECTURE.md](AI_ARCHITECTURE.md) | Individual, tactical, squad, combined-arms, and hierarchical strategic intelligence design. |
 | [INTEGRATION.md](INTEGRATION.md) | Engine/game adapter model, capability negotiation, C ABI, and out-of-process protocols. |
+| [BEHAVIOUR_SPEC.md](BEHAVIOUR_SPEC.md) | How bots must behave: the honesty rules (never perfect, never omniscient), each layer built and planned, acceptance tests. |
 | [SIMULATION.md](SIMULATION.md) | Headless simulation, determinism, synthetic environments, testing, telemetry, and replay. |
 | [ROADMAP.md](ROADMAP.md) | Phased development plan, milestones, dependencies, and exit criteria. |
 | [RESEARCH/OMNI_BOT.md](RESEARCH/OMNI_BOT.md) | Architectural study of Omni-bot and lessons for Nemesis. |
