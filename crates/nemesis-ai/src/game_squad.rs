@@ -119,9 +119,9 @@ pub struct GameSquad {
     pub invalidated: bool,
     /// The bot leader who placed the current plan order in the game (a new bot leader places it again).
     pub placed_by: Option<MemberId>,
-    /// When the plan last called the squad's current order urgent (round BOT-43): an urgent order is held against
-    /// non-urgent missions for `urgent_hold_s` after that, so a threat that flickers around the commander's
-    /// threshold does not flip the squad between defending and attacking.
+    /// When the squad's current defence (or urgent order) was given or last called urgent (rounds BOT-43,
+    /// BOT-16): it is held against non-urgent missions for `urgent_hold_s` after that, so a threat that flickers
+    /// around the commander's threshold does not flip the squad between defending and attacking.
     pub urgent_seen_s: Option<f32>,
 }
 
@@ -187,9 +187,9 @@ pub struct GameSquadConfig {
     /// A squad stays committed at most this long after its order (seconds): one that cannot get there is
     /// re-tasked as before.
     pub commit_max_s: f32,
-    /// An urgent order (a threatened own objective, a committed reserve) is kept against non-urgent missions until
-    /// the plan has not called it urgent for this long (seconds; round BOT-43). An urgent mission still replaces
-    /// any order at once.
+    /// A defence or an urgent order (a threatened own objective, a committed reserve) is kept against non-urgent
+    /// missions for this long after it was given or last called urgent (seconds; rounds BOT-43, BOT-16). An urgent
+    /// mission or a change of the objective's owner still replaces any order at once.
     pub urgent_hold_s: f32,
 }
 
@@ -750,7 +750,9 @@ impl GameSquads {
                 });
                 s.invalidated = false;
                 s.placed_by = None;
-                s.urgent_seen_s = urgent.then_some(now_s);
+                // Any defence starts the hold (BOT-16 live: a squad that had arrived on a non-urgent defence of flag 1
+                // went back to attacking flag 5 after the 19-20 s hysteresis); an urgent one renews it while urgent.
+                s.urgent_seen_s = (urgent || want.kind == OrderKind::Defend).then_some(now_s);
             }
             // A bot leader places the squad's plan order once (again when the squad gets a new bot leader).
             let Some(o) = s.order else { continue };
@@ -1548,12 +1550,38 @@ mod tests {
         // Quiet for 45 s: the squad goes back to the attack.
         plan(&mut gs, tuned(5, OrderKind::Attack, false), 106.0);
         assert_eq!(order(&gs), Some((5, OrderKind::Attack)));
-        // A non-urgent order does not hold: a new urgent defence still comes at once.
+        // An attack does not hold: a new urgent defence still comes at once.
         plan(&mut gs, tuned(1, OrderKind::Defend, true), 107.0);
         assert_eq!(order(&gs), Some((1, OrderKind::Defend)));
         // An invalidated urgent order is replaced at once.
         gs.invalidate_zone(ZoneId(1));
         plan(&mut gs, tuned(5, OrderKind::Attack, false), 108.0);
+        assert_eq!(order(&gs), Some((5, OrderKind::Attack)));
+    }
+
+    /// Round BOT-16 live (MP_005): a squad sent to defend flag 1 without urgency went back to attacking flag 5
+    /// after the 20 s hysteresis. A defence now holds for `urgent_hold_s` too.
+    #[test]
+    fn a_plain_defence_is_held_for_the_hold_time() {
+        let (mut gs, mut g) = setup(1);
+        gs.sync(&[obs(1, 1, Some(0), true, false)], 0.0, &mut g);
+        let order = |gs: &GameSquads| {
+            gs.squad(FactionId(1), 0)
+                .and_then(|s| s.order)
+                .map(|o| (o.zone.0, o.kind))
+        };
+        let plan = |gs: &mut GameSquads, m: PlannedMission, t: f32| {
+            let missions = [(0u8, m)].into_iter().collect();
+            gs.plan_team_assigned(FactionId(1), &missions, t);
+        };
+        plan(&mut gs, mission(1, OrderKind::Defend), 0.0);
+        plan(&mut gs, mission(5, OrderKind::Attack), 21.0);
+        assert_eq!(
+            order(&gs),
+            Some((1, OrderKind::Defend)),
+            "held past the hysteresis"
+        );
+        plan(&mut gs, mission(5, OrderKind::Attack), 46.0);
         assert_eq!(order(&gs), Some((5, OrderKind::Attack)));
     }
 

@@ -191,7 +191,10 @@ tickets, time left, objective charges, flag counts).
   flickers on and off, the squad is not re-tasked by the ordinary hysteresis. A new urgent order still replaces it
   at once. One MP_005 squad flipped between defending flag 1 and attacking flag 5 every 21-38 s;
   `GameSquadConfig::urgent_hold_s`, `GameSquad::urgent_seen_s`;
-  `an_urgent_defence_is_held_while_the_threat_flickers`.
+  `an_urgent_defence_is_held_while_the_threat_flickers`. Live on MP_005 a squad that had arrived on a plain
+  (non-urgent) defence still went back to its attack after the 20 s hysteresis, so every defence now starts the
+  same 45 s hold; a change of the flag's owner or an urgent order still replaces it at once
+  (`a_plain_defence_is_held_for_the_hold_time`).
 - It scores every objective from:
   - strategic value;
   - ownership (threatened friendly objectives score highest, then neutral, then enemy-held; safe friendly objectives
