@@ -6,7 +6,10 @@
 
 use core::slice;
 
-use nemesis_ai::{SensorConfig, SkillTier, TacticalAgentManager, TelemetryMask, ZoneObjective};
+use nemesis_ai::{
+    ChargeState, ObjectiveState, SensorConfig, SkillTier, TacticalAgentManager, TeamScore,
+    TelemetryMask, ZoneObjective,
+};
 use nemesis_core::{NemesisRuntime, RuntimeConfig, WorkBudget};
 use nemesis_nav::{PolyFlags, PolyId};
 use nemesis_proto::{
@@ -540,6 +543,129 @@ pub unsafe extern "C" fn nemesis_world_upsert_zone(
         strategic_value,
         contested: contested != 0,
     });
+    NemesisStatus::Ok
+}
+
+/// Reports one team's score for the commander's mode state (round BOT-35). Negative values mean unknown or not
+/// used by the mode. Everything here is shown to every player (scoreboard, HUD).
+///
+/// # Safety
+/// `world` must be a valid non-null pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_set_team_score(
+    world: *mut NemesisWorld,
+    faction_id: u16,
+    tickets: i32,
+    tickets_max: i32,
+    flags_held: i32,
+) -> NemesisStatus {
+    if world.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees valid non-null pointer.
+    let w = unsafe { &mut *world };
+    let known = |v: i32| u32::try_from(v).ok();
+    w.manager.mode_state_mut().set_team(TeamScore {
+        team: FactionId(faction_id),
+        tickets: known(tickets),
+        tickets_max: known(tickets_max),
+        flags_held: known(flags_held),
+    });
+    NemesisStatus::Ok
+}
+
+/// Reports the round's time left in seconds (negative: no clock) and the attackers' objectives left in the
+/// match (negative: unknown; 1 = the last objective) for the commander's mode state (round BOT-35).
+///
+/// # Safety
+/// `world` must be a valid non-null pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_set_round_state(
+    world: *mut NemesisWorld,
+    time_left_s: f32,
+    objectives_remaining: i32,
+) -> NemesisStatus {
+    if world.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees valid non-null pointer.
+    let w = unsafe { &mut *world };
+    let m = w.manager.mode_state_mut();
+    m.time_left_s = (time_left_s >= 0.0 && time_left_s.is_finite()).then_some(time_left_s);
+    m.objectives_remaining = u32::try_from(objectives_remaining).ok();
+    NemesisStatus::Ok
+}
+
+/// Reports one objective's charge for the commander's mode state (round BOT-35): `0` none, `1` armed,
+/// `2` destroyed. Anything else is `InvalidArgument`.
+///
+/// # Safety
+/// `world` must be a valid non-null pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_set_objective_charge(
+    world: *mut NemesisWorld,
+    zone_id: u32,
+    charge: u8,
+) -> NemesisStatus {
+    if world.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    let charge = match charge {
+        0 => ChargeState::None,
+        1 => ChargeState::Armed,
+        2 => ChargeState::Destroyed,
+        _ => return NemesisStatus::InvalidArgument,
+    };
+    // SAFETY: Caller guarantees valid non-null pointer.
+    let w = unsafe { &mut *world };
+    w.manager.mode_state_mut().set_objective(ObjectiveState {
+        zone: ZoneId(zone_id),
+        charge,
+    });
+    NemesisStatus::Ok
+}
+
+/// Names the game mode for the commander's mode state (round BOT-35): `name_len` bytes of UTF-8 (invalid
+/// UTF-8 is `InvalidArgument`).
+///
+/// # Safety
+/// `world` must be non-null; `name` must point to `name_len` readable bytes (it may be null when `name_len` is 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_set_mode_name(
+    world: *mut NemesisWorld,
+    name: *const u8,
+    name_len: u32,
+) -> NemesisStatus {
+    if world.is_null() || (name.is_null() && name_len > 0) {
+        return NemesisStatus::NullPointer;
+    }
+    let bytes: &[u8] = if name_len == 0 {
+        &[]
+    } else {
+        // SAFETY: Caller guarantees `name` points to `name_len` readable bytes.
+        unsafe { slice::from_raw_parts(name, name_len as usize) }
+    };
+    let Ok(text) = core::str::from_utf8(bytes) else {
+        return NemesisStatus::InvalidArgument;
+    };
+    // SAFETY: Caller guarantees valid non-null pointer.
+    let w = unsafe { &mut *world };
+    w.manager.mode_state_mut().mode = text.to_owned();
+    NemesisStatus::Ok
+}
+
+/// Drops the whole mode state: the commander plans without mode input again (the default).
+///
+/// # Safety
+/// `world` must be a valid non-null pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nemesis_world_clear_mode_state(world: *mut NemesisWorld) -> NemesisStatus {
+    if world.is_null() {
+        return NemesisStatus::NullPointer;
+    }
+    // SAFETY: Caller guarantees valid non-null pointer.
+    let w = unsafe { &mut *world };
+    w.manager.set_mode_state(None);
     NemesisStatus::Ok
 }
 
@@ -1508,5 +1634,80 @@ mod tests {
 
         // SAFETY: Destroys valid handle once.
         unsafe { nemesis_world_destroy(world) };
+    }
+
+    #[test]
+    fn c_abi_reports_mode_state_and_clears_it() {
+        let cfg = NemesisWorldConfig {
+            abi_version: nemesis_abi_version(),
+            struct_size: core::mem::size_of::<NemesisWorldConfig>() as u32,
+            seed: 7,
+            bounds_min: NemesisVec3 {
+                x: -20.0,
+                y: -20.0,
+                z: 0.0,
+            },
+            bounds_max: NemesisVec3 {
+                x: 20.0,
+                y: 20.0,
+                z: 5.0,
+            },
+            nav_cell_size: 1.0,
+            agent_radius: 0.5,
+            plane_z: 1.0,
+            replan_budget_per_tick: 8,
+            provides_spatial_proxy: 1,
+            supports_dynamic_obstacles: 1,
+            record_replay: 0,
+            _reserved: 0,
+        };
+        let mut world: *mut NemesisWorld = ptr::null_mut();
+        // SAFETY: Valid stack pointers.
+        assert_eq!(
+            unsafe { nemesis_world_create(&cfg, &mut world) },
+            NemesisStatus::Ok
+        );
+        let name = b"Rush";
+        // SAFETY: Valid pointers; `name` holds `name.len()` bytes.
+        unsafe {
+            assert_eq!(
+                nemesis_world_set_mode_name(world, name.as_ptr(), name.len() as u32),
+                NemesisStatus::Ok
+            );
+            assert_eq!(
+                nemesis_world_set_team_score(world, 1, 45, 75, -1),
+                NemesisStatus::Ok
+            );
+            assert_eq!(
+                nemesis_world_set_round_state(world, -1.0, 3),
+                NemesisStatus::Ok
+            );
+            assert_eq!(
+                nemesis_world_set_objective_charge(world, 4, 1),
+                NemesisStatus::Ok
+            );
+            assert_eq!(
+                nemesis_world_set_objective_charge(world, 4, 9),
+                NemesisStatus::InvalidArgument
+            );
+        }
+        // SAFETY: Valid pointer, read-only borrow.
+        let m = unsafe { (*world).manager.mode_state().cloned() };
+        let m = m.unwrap_or_default();
+        assert_eq!(m.mode, "Rush");
+        assert_eq!(m.time_left_s, None);
+        assert_eq!(m.objectives_remaining, Some(3));
+        assert_eq!(m.charge(ZoneId(4)), ChargeState::Armed);
+        let t = m.team(FactionId(1)).copied().unwrap_or_default();
+        assert_eq!(
+            (t.tickets, t.tickets_max, t.flags_held),
+            (Some(45), Some(75), None)
+        );
+        // SAFETY: Valid pointer.
+        unsafe {
+            assert_eq!(nemesis_world_clear_mode_state(world), NemesisStatus::Ok);
+            assert!((*world).manager.mode_state().is_none());
+            nemesis_world_destroy(world);
+        }
     }
 }

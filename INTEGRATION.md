@@ -55,6 +55,12 @@ Hosts with their own navigation (a navmesh library, an engine's native planner) 
 - **Costs**: the manager prices plans with `TacticalOverlay` (threats from each agent's beliefs per mode and radius, learned death zones, crowding, distance from the assigned lane, jitter), in per mille of the time spent at a point. Helicopter legs pay 1000 per threat by default; `set_nav_tuning` changes every weight.
 - **Events**: navigation changes travel in `WorldStepInput::events` as `WorldEvent::Nav(NavEventRecord)` (part states, collapses, doors and links, cylinder blockers, seat occupancy, vehicles gone; kinds 0x8000 and up are the host's own). The manager applies them to its world each tick and passes the vehicles' poses to `observe`, so a replay alone reproduces the navigation world.
 
+### 2.5 Mode State (round BOT-35, optional)
+The theatre commander can read the game mode's state. Everything in it must be information every player sees (HUD, scoreboard); it is optional and backward compatible, so a host that sends none gets the commander's Normal posture.
+- **Rust**: `TacticalAgentManager::set_mode_state(Option<ModeState>)` (or `mode_state_mut()` to edit in place). `ModeState` holds the mode's name, a `TeamScore` per team (tickets, starting tickets, flags held; each `Option`), `time_left_s`, an `ObjectiveState` per zone (`ChargeState::None` / `Armed` / `Destroyed`) and `objectives_remaining` (the attackers' objectives left in the match; `Some(1)` is the last). Zones are the ids passed to `upsert_zone_objective`.
+- **C ABI**: `nemesis_world_set_mode_name`, `nemesis_world_set_team_score` (negative = unknown), `nemesis_world_set_round_state` (time left, objectives remaining; negative = unknown), `nemesis_world_set_objective_charge` (0 none, 1 armed, 2 destroyed) and `nemesis_world_clear_mode_state`.
+- **Reading the plan**: `TacticalAgentManager::team_plan(faction)` returns the latest `TeamPlan` (posture, per-objective enemy estimate, need and committed strength, and each unit's task with its priority, risk and rules of engagement); `commander_config_mut()` changes the allocation settings. A destroyed objective invalidates the squad orders on it.
+
 ---
 
 ## 3. Supported Integration Topologies

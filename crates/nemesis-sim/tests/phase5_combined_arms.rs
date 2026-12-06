@@ -56,6 +56,7 @@ fn strategic_commander_and_platoon_deploy_reserve_to_hotspot() {
     let strat = StrategicCommanderPolicy {
         replan_interval_ticks: 10,
         comms_latency_ticks: 1,
+        ..StrategicCommanderPolicy::default()
     };
     let issued_strat =
         strat.evaluate_theatre(commander, Tick(10), &objectives, &influence, &mut graph);

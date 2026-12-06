@@ -75,12 +75,24 @@ pub struct SquadOrder {
     pub since_s: f32,
 }
 
+/// The commander's order values for a planned mission (`crate::commander`).
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct OrderTuning {
+    pub priority: f32,
+    pub acceptable_risk: f32,
+    pub roe: RulesOfEngagement,
+    /// Replace the squad's plan order at once, without waiting for the hysteresis (a committed reserve, all in).
+    pub urgent: bool,
+}
+
 /// The team plan's mission for one squad.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct PlannedMission {
     pub zone: ZoneId,
     pub position: Vec3,
     pub kind: OrderKind,
+    /// The commander's order values; `None`: the fixed values (`bot_order_weight`, risk 0.45, weapons free).
+    pub tuning: Option<OrderTuning>,
 }
 
 /// One squad member.
@@ -562,13 +574,37 @@ impl GameSquads {
     }
 
     /// The team plan -> squad orders step. `missions` are the plan's missions in rank order; squads with members
-    /// are dealt them in squad id order (wrapping). A squad keeps its order for `hysteresis_s` unless the order
-    /// was invalidated; a human leader's order is kept. A bot-led squad's changed order comes back as
-    /// [`SquadAction::PlaceOrder`].
+    /// are dealt them in squad id order (wrapping). See [`Self::plan_team_assigned`].
     pub fn plan_team(
         &mut self,
         team: FactionId,
         missions: &[PlannedMission],
+        now_s: f32,
+    ) -> Vec<SquadAction> {
+        if missions.is_empty() {
+            return Vec::new();
+        }
+        let Some(t) = self.teams.get(&team) else {
+            return Vec::new();
+        };
+        let assigned: BTreeMap<u8, PlannedMission> = t
+            .squads
+            .values()
+            .filter(|s| !s.members.is_empty())
+            .enumerate()
+            .map(|(i, s)| (s.squad, missions[i % missions.len()]))
+            .collect();
+        self.plan_team_assigned(team, &assigned, now_s)
+    }
+
+    /// The team plan -> squad orders step with one mission per squad id (the commander's allocation). Squads
+    /// without an entry, or without members, keep what they have. A squad keeps its order for `hysteresis_s`
+    /// unless the order was invalidated or the new mission is urgent; a human leader's order is kept. A bot-led
+    /// squad's changed order comes back as [`SquadAction::PlaceOrder`].
+    pub fn plan_team_assigned(
+        &mut self,
+        team: FactionId,
+        missions: &BTreeMap<u8, PlannedMission>,
         now_s: f32,
     ) -> Vec<SquadAction> {
         let cfg = self.config;
@@ -576,17 +612,15 @@ impl GameSquads {
         let Some(t) = self.teams.get_mut(&team) else {
             return actions;
         };
-        if missions.is_empty() {
-            return actions;
-        }
-        let mut idx = 0usize;
         for s in t.squads.values_mut() {
             if s.members.is_empty() {
                 continue;
             }
-            let want = missions[idx % missions.len()];
-            idx += 1;
+            let Some(&want) = missions.get(&s.squad) else {
+                continue;
+            };
             s.planned = Some(want);
+            let urgent = want.tuning.is_some_and(|t| t.urgent);
             if s.order
                 .is_some_and(|o| o.source == OrderSource::HumanLeader)
             {
@@ -595,7 +629,7 @@ impl GameSquads {
             let change = match s.order {
                 None => true,
                 Some(o) if o.zone == want.zone && o.kind == want.kind => false,
-                Some(o) => s.invalidated || now_s - o.since_s >= cfg.hysteresis_s,
+                Some(o) => s.invalidated || urgent || now_s - o.since_s >= cfg.hysteresis_s,
             };
             if change {
                 self.plan_seq = self.plan_seq.wrapping_add(1);
@@ -642,6 +676,13 @@ impl GameSquads {
             let Some(mission) = s.mission() else { continue };
             let Some(o) = s.order else { continue };
             let leader_agent = s.leader_member().and_then(|m| m.agent);
+            // The commander's values when the order is (the echo of) the plan's current mission.
+            let tuning = s
+                .planned
+                .filter(|p| {
+                    o.source != OrderSource::HumanLeader && p.zone == o.zone && p.kind == o.kind
+                })
+                .and_then(|p| p.tuning);
             if let Some(node) = graph.node_mut(s.node) {
                 let issuer = node.parent.unwrap_or(s.node);
                 node.active_order = Some(Order {
@@ -650,9 +691,9 @@ impl GameSquads {
                     recipient: s.node,
                     delivery_tick: tick,
                     mission,
-                    priority: s.order_weight(&cfg),
-                    acceptable_risk: 0.45,
-                    roe: RulesOfEngagement::WeaponsFree,
+                    priority: tuning.map_or(s.order_weight(&cfg), |t| t.priority),
+                    acceptable_risk: tuning.map_or(0.45, |t| t.acceptable_risk),
+                    roe: tuning.map_or(RulesOfEngagement::WeaponsFree, |t| t.roe),
                 });
                 if leader_agent.is_some() {
                     node.leader_agent = leader_agent;
@@ -1115,6 +1156,7 @@ mod tests {
             zone: ZoneId(zone),
             position: Vec3::new(zone as f32 * 100.0, 0.0, 0.0),
             kind,
+            tuning: None,
         }
     }
 

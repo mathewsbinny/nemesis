@@ -15,6 +15,10 @@ use nemesis_proto::{
 
 use crate::channels::AgentIntents;
 use crate::command::{CommandGraph, MissionType, Report, ReportKind, RulesOfEngagement};
+use crate::commander::{
+    ChargeState, CommanderConfig, CommanderInput, ForceUnit, ModeState, Tasking, TeamPlan,
+    plan_forces,
+};
 use crate::concealment::{ConcealmentGrid, GrassView};
 use crate::decision::{TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
 use crate::domains::{
@@ -23,7 +27,8 @@ use crate::domains::{
 };
 use crate::game_squad::{
     BotNeeds, ClaimOutcome, GameSquadConfig, GameSquads, MemberId, MemberObservation, OrderKind,
-    PlannedMission, RequestKind, Responder, SquadAction, bot_request_need, leash_factor,
+    OrderTuning, PlannedMission, RequestKind, Responder, SquadAction, bot_request_need,
+    leash_factor,
 };
 use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
@@ -38,7 +43,9 @@ use crate::spread::{
     assign_lane,
 };
 use crate::squad::{CoverQuery, CoverReservationTable, SquadPolicy};
-use crate::strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective, rank_zones};
+use crate::strategic::{
+    PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective, mean, team_contacts,
+};
 use crate::telemetry::{AgentTraceEvent, DebugDrawBuffer, TelemetryLog, TelemetryMask};
 use crate::vehicle_use::{
     Emplacement, EmplacementBoard, GunSeeker, GunStep, RideDriverStep, ride_driver_step,
@@ -230,6 +237,12 @@ pub struct TacticalAgentManager {
     /// Targets each team spotted, and when (swapped in `begin_tick`).
     team_spots: BTreeMap<FactionId, BTreeMap<EntityId, Tick>>,
     next_spots: BTreeMap<FactionId, BTreeMap<EntityId, Tick>>,
+    /// The game mode's state as the host reports it (round BOT-35; `None`: no mode input).
+    mode_state: Option<ModeState>,
+    /// Objectives already seen destroyed (their squad orders were invalidated once).
+    destroyed_seen: std::collections::BTreeSet<ZoneId>,
+    /// Each team's latest commander plan.
+    team_plans: BTreeMap<FactionId, TeamPlan>,
     last_command_tick: Option<Tick>,
     telemetry: TelemetryLog,
     debug_draw: DebugDrawBuffer,
@@ -297,10 +310,45 @@ impl TacticalAgentManager {
             next_cues: BTreeMap::new(),
             team_spots: BTreeMap::new(),
             next_spots: BTreeMap::new(),
+            mode_state: None,
+            destroyed_seen: std::collections::BTreeSet::new(),
+            team_plans: BTreeMap::new(),
             last_command_tick: None,
             telemetry: TelemetryLog::new(telemetry_mask),
             debug_draw: DebugDrawBuffer::default(),
         }
+    }
+
+    /// The game mode's state (tickets, time left, objective charges, flag counts, the mode's name): information
+    /// every player sees. `None` (the default) plans without it. Hosts may set it whole each poll, or edit it in
+    /// place with [`Self::mode_state_mut`].
+    pub fn set_mode_state(&mut self, state: Option<ModeState>) {
+        self.mode_state = state;
+    }
+
+    /// The mode state, if any.
+    pub fn mode_state(&self) -> Option<&ModeState> {
+        self.mode_state.as_ref()
+    }
+
+    /// The mode state, created empty on first use.
+    pub fn mode_state_mut(&mut self) -> &mut ModeState {
+        self.mode_state.get_or_insert_with(ModeState::default)
+    }
+
+    /// `faction`'s latest commander plan (the game squads' plan when the team has game squads).
+    pub fn team_plan(&self, faction: FactionId) -> Option<&TeamPlan> {
+        self.team_plans.get(&faction)
+    }
+
+    /// The commander's allocation settings.
+    pub fn commander_config(&self) -> &CommanderConfig {
+        &self.strategic_policy.allocation
+    }
+
+    /// The commander's allocation settings, to change them.
+    pub fn commander_config_mut(&mut self) -> &mut CommanderConfig {
+        &mut self.strategic_policy.allocation
     }
 
     /// The level's ground cover and foliage (round BOT-17): grass and foliage hide soldiers from bots as they do
@@ -911,15 +959,35 @@ impl TacticalAgentManager {
             let Some(inf_map) = self.influence_maps.get(&faction) else {
                 continue;
             };
+            if zones_snapshot.is_empty()
+                || !world
+                    .tick
+                    .0
+                    .is_multiple_of(self.strategic_policy.replan_interval_ticks)
+            {
+                continue;
+            }
             let opp = self.opponent_models.get(&faction);
-            let _ = self.strategic_policy.evaluate_theatre_with_model(
+            let Some(plan) = self.strategic_policy.plan_theatre(
                 cmd_id,
-                world.tick,
                 &zones_snapshot,
                 inf_map,
                 opp,
+                self.mode_state.as_ref(),
+                &self.command_graph,
+            ) else {
+                continue;
+            };
+            let _ = self.strategic_policy.issue_plan(
+                cmd_id,
+                world.tick,
+                &plan,
                 &mut self.command_graph,
             );
+            // Game squads plan for themselves (`step_game_squads`); keep theirs as the team's plan.
+            if self.game_squads.squads(faction).next().is_none() {
+                self.team_plans.insert(faction, plan);
+            }
         }
 
         let plt_ids = self.platoon_units.clone();
@@ -983,26 +1051,72 @@ impl TacticalAgentManager {
             return;
         }
         let now_s = self.clock_s;
+        // A destroyed objective: every squad order on it is replaced at the next plan.
+        let newly_destroyed: Vec<ZoneId> = self
+            .mode_state
+            .iter()
+            .flat_map(|m| m.objectives.iter())
+            .filter(|o| {
+                o.charge == ChargeState::Destroyed && !self.destroyed_seen.contains(&o.zone)
+            })
+            .map(|o| o.zone)
+            .collect();
+        for zone in newly_destroyed {
+            self.destroyed_seen.insert(zone);
+            self.game_squads.invalidate_zone(zone);
+        }
         if world.tick.0.is_multiple_of(10) && !zones.is_empty() {
             for &team in &teams {
                 let Some(inf) = self.influence_maps.get(&team) else {
                     continue;
                 };
-                let missions: Vec<PlannedMission> =
-                    rank_zones(team, zones, inf, self.opponent_models.get(&team))
-                        .into_iter()
-                        .map(|(z, _)| PlannedMission {
-                            zone: z.zone_id,
-                            position: z.position,
-                            kind: if z.owner == Some(team) {
-                                OrderKind::Defend
-                            } else {
-                                OrderKind::Attack
+                let units = self.game_squad_units(team);
+                let contacts = self
+                    .game_squads
+                    .commander(team)
+                    .map(|c| team_contacts(&self.command_graph, c))
+                    .unwrap_or_default();
+                let plan = plan_forces(
+                    &CommanderInput {
+                        faction: team,
+                        objectives: zones,
+                        contacts: &contacts,
+                        influence: inf,
+                        opponent_model: self.opponent_models.get(&team),
+                        units: &units,
+                        mode: self.mode_state.as_ref(),
+                    },
+                    &self.strategic_policy.allocation,
+                );
+                let missions: BTreeMap<u8, PlannedMission> = plan
+                    .tasks
+                    .iter()
+                    .filter_map(|t| {
+                        let zone = t.zone?;
+                        let squad = u8::try_from(t.key).ok()?;
+                        Some((
+                            squad,
+                            PlannedMission {
+                                zone,
+                                position: t.position,
+                                kind: if t.tasking == Tasking::Assault {
+                                    OrderKind::Attack
+                                } else {
+                                    OrderKind::Defend
+                                },
+                                tuning: Some(OrderTuning {
+                                    priority: t.priority,
+                                    acceptable_risk: t.acceptable_risk,
+                                    roe: t.roe,
+                                    urgent: t.urgent,
+                                }),
                             },
-                        })
-                        .collect();
-                let actions = self.game_squads.plan_team(team, &missions, now_s);
+                        ))
+                    })
+                    .collect();
+                let actions = self.game_squads.plan_team_assigned(team, &missions, now_s);
                 self.squad_actions.extend(actions);
+                self.team_plans.insert(team, plan);
             }
         }
         self.game_squads
@@ -1035,6 +1149,58 @@ impl TacticalAgentManager {
                 let _ = board.assign(&responders);
             }
         }
+    }
+
+    /// `team`'s game squads with members as the commander's units (key: the squad id): each bot counts by its
+    /// reported status in the squad node's picture (a dead bot 0, a wounded one partly, no report: fit), each human
+    /// 1; the position is the mean of the bots' last decided positions; contacts are the squad picture's.
+    fn game_squad_units(&self, team: FactionId) -> Vec<ForceUnit> {
+        let graph = &self.command_graph;
+        self.game_squads
+            .squads(team)
+            .filter(|s| !s.members.is_empty())
+            .map(|s| {
+                let picture = graph.node(s.node).map(|n| &n.picture);
+                let mut strength = 0.0f32;
+                let mut alive_positions = Vec::new();
+                for m in &s.members {
+                    let Some(agent) = m.agent else {
+                        strength += 1.0;
+                        continue;
+                    };
+                    let status = graph
+                        .node_for_agent(agent)
+                        .and_then(|n| picture.and_then(|p| p.subordinates.get(&n)));
+                    match status {
+                        Some(st) if !st.alive => {}
+                        Some(st) => strength += 0.5 + 0.5 * st.health_ratio.clamp(0.0, 1.0),
+                        None => strength += 1.0,
+                    }
+                    if status.is_none_or(|st| st.alive)
+                        && let Some(&(pos, _, _)) = self.agent_positions.get(&agent)
+                    {
+                        alive_positions.push(pos);
+                    }
+                }
+                let contacts: Vec<Vec3> = picture
+                    .map(|p| {
+                        p.contacts
+                            .values()
+                            .filter(|c| c.faction != Some(team))
+                            .map(|c| c.last_known_pos)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                ForceUnit {
+                    key: u32::from(s.squad),
+                    position: mean(alive_positions.into_iter()),
+                    strength,
+                    full_strength: s.members.len() as f32,
+                    contacts: contacts.len(),
+                    contact_centroid: mean(contacts.into_iter()),
+                }
+            })
+            .collect()
     }
 
     /// The position of the open request the bot driven by `agent` claimed.

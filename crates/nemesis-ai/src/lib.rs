@@ -5,6 +5,7 @@
 pub mod channels;
 pub mod combat;
 pub mod command;
+pub mod commander;
 pub mod concealment;
 pub mod decision;
 pub mod domains;
@@ -28,6 +29,11 @@ pub use command::{
     CommandGraph, CommandNode, MissionType, Order, OrderProgress, OrderRequest, Report, ReportKind,
     RulesOfEngagement, SituationPicture, SubordinateStatus,
 };
+pub use commander::{
+    ChargeState, CommanderConfig, CommanderInput, ForceUnit, ModeState, ObjectiveState, Posture,
+    Tasking, TeamPlan, TeamScore, UnitTask, ZoneAssessment, plan_forces, posture,
+    rank_zones_in_mode,
+};
 pub use concealment::{
     ConcealmentGrid, ConcealmentParts, FoliageVolume, GrassView, GroundCover, SightLine,
     concealment,
@@ -39,9 +45,10 @@ pub use domains::{
 };
 pub use game_squad::{
     BotNeeds, ClaimOutcome, ComplianceTracker, FollowerChoice, FollowerSituation, GameSquad,
-    GameSquadConfig, GameSquads, MemberId, MemberObservation, OrderKind, OrderSource, OrderVerdict,
-    PlannedMission, RequestBoard, RequestId, RequestKind, Responder, SquadAction, SquadMember,
-    SquadOrder, SyncResult, TeamRequest, bot_request_need, leash_factor, weigh_follower,
+    GameSquadConfig, GameSquads, MemberId, MemberObservation, OrderKind, OrderSource, OrderTuning,
+    OrderVerdict, PlannedMission, RequestBoard, RequestId, RequestKind, Responder, SquadAction,
+    SquadMember, SquadOrder, SyncResult, TeamRequest, bot_request_need, leash_factor,
+    weigh_follower,
 };
 pub use influence::InfluenceMap2D;
 pub use learning::{
@@ -64,7 +71,10 @@ pub use spread::{
     assign_lane, distance_to_polyline, point_along, route_overlap,
 };
 pub use squad::{CoverQuery, CoverReservationTable, SquadPolicy, SquadRole};
-pub use strategic::{PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective, rank_zones};
+pub use strategic::{
+    PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective, rank_zones, team_contacts,
+    unit_from_graph,
+};
 pub use telemetry::{
     AgentTraceEvent, DebugDrawBuffer, DebugLine, DebugSphere, TelemetryLog, TelemetryMask,
 };

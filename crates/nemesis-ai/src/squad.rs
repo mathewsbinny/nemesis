@@ -216,8 +216,11 @@ impl SquadPolicy {
                     delivery_tick,
                     mission,
                     priority: 0.85,
-                    acceptable_risk: 0.4,
-                    roe: RulesOfEngagement::WeaponsFree,
+                    // The commander's situational risk and rules of engagement carry into the fight.
+                    acceptable_risk: unit.active_order.map_or(0.4, |o| o.acceptable_risk),
+                    roe: unit
+                        .active_order
+                        .map_or(RulesOfEngagement::WeaponsFree, |o| o.roe),
                 });
                 issued.push(ord);
             }

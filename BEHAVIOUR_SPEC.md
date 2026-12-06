@@ -157,35 +157,68 @@ human in that seat.
 ## 8. Commander
 
 The commander is a simulated team-level planner: not a bot, not a player character. It obeys rule 1: its picture
-comes only from its team's reports, plus what the game shows everyone (objective ownership).
+comes only from its team's reports, plus what the game shows everyone (objective ownership, and the mode state:
+tickets, time left, objective charges, flag counts).
 
 ### 8.1 Built
-- One theatre commander per team, above platoons (optional) and squads. It replans about once a second.
+- One theatre commander per team, above platoons (optional) and squads. It replans about once a second (game
+  squads every third of a second, with the squads' 20 s order hysteresis).
 - It scores every objective from:
   - strategic value;
   - ownership (threatened friendly objectives score highest, then neutral, then enemy-held; safe friendly objectives
     barely count);
   - contested state;
   - threat around it, from the team's reported contacts;
-  - the opponent model's learned enemy pressure.
-- It deals its subordinates over the ranked list in order, ordering them to hold what the team owns and to assault
-  the rest. Game squads use the same ranking, so the team has one plan.
-- The platoon layer (main effort, supporting effort, a reserve committed when a squad reports heavy contact) exists
-  but a host may choose not to create platoons.
-- Orders carry priority, acceptable risk and rules of engagement; today these are fixed values.
+  - the opponent model's learned enemy pressure;
+  - with a mode state: destroyed objectives leave the list, an armed charge puts its objective first, and the
+    posture reweights held and enemy objectives (below).
+- **Force-ratio allocation** (round BOT-35). The commander estimates the enemy at each objective only from the
+  contacts its units reported (within 50 m, weighted by confidence; held objectives add half the learned pressure).
+  Each objective needs friendly strength: 1.2 per enemy to defend a threatened held objective, 1.5 per enemy to take
+  one (an enemy-held objective with no reports is assumed to hold two), and at least three soldiers. Units count by
+  their reported members (the dead count nothing, the wounded count partly). Going down the ranked list, the nearest
+  free unit goes to each objective until its need is met; an assault the free units cannot bring at least half its
+  need to is skipped. Units left over reinforce the objective covered least. Ties break by distance, then unit order.
+  Game squads use the same planner, so the team has one plan.
+- **Commander reserve** without platoons. With at least three units and a held objective to rally at (the one with
+  the fewest reported enemies), a quarter of the units (a third when guarded, below) wait there. The reserve is
+  committed at once (skipping the order hysteresis) to the threatened held objective with the largest shortfall,
+  or, when a unit reports heavy contact (three or more contacts), to the objective nearest those contacts.
+- **Regroup.** A unit below 40 % of its full strength falls back to the nearest held objective (or holds where it is)
+  with low priority, low risk and return-fire-only rules, and rejoins the allocation once it is back to strength.
+- **Mode state input** (optional). Without it the posture is Normal. With it:
+  - **Cautious** (own tickets at most a quarter of the start, or at most 0.6 of the enemy's): attacks need 2 per
+    enemy and the whole need up front, strongly defended objectives rank lower, left-over units join the reserve,
+    and risk drops by 0.15.
+  - **Hold lead** (tickets at least 1.5 times the enemy's, two more flags, or ahead with under a minute left): every
+    held objective keeps a two-soldier garrison, assaults need their whole need, strongly defended objectives rank
+    lower, left-over units join the reserve, and risk drops by 0.1.
+  - **All in** (the last objective, or under a minute left while behind): no reserve and no regroup; every unit goes
+    to the top objective with priority 1, risk 0.85, at once.
+- **Situational orders.** Priority grows with the objective's score (0.6 to 0.9), plus 0.1 for a threatened or armed
+  objective and 0.1 for a committed reserve. Acceptable risk starts at 0.45, rises up to 0.15 with spare strength
+  and falls up to 0.15 when undermanned, rises 0.1 to hold a threatened objective and 0.2 to defend an armed charge,
+  and follows the posture. Reserves wait at priority 0.4 and risk 0.25. Squads carry the risk and rules of
+  engagement into their fire-and-flank orders.
+- The platoon layer (main effort, supporting effort, a reserve committed when a squad reports heavy contact) still
+  exists for hosts that create platoons.
+- Tests: `nemesis-sim` phase16 (uneven pressure, the reserve, regroup, tickets, charges, a hidden enemy that never
+  reaches the plan, identical replays).
 
 ### 8.2 Known limits
-- Allocation is round-robin over the ranking, not based on estimated enemy strength against the team's own.
-- No awareness of tickets, time, or mode state.
-- No reserve or regroup at commander level when no platoons exist.
+- The enemy estimate counts reported contacts only; it has no notion of what the team cannot see (an unscouted
+  objective is assumed lightly held), and no vehicle or kit weighting.
+- Units are whole squads; the commander does not split or merge squads, and it does not plan per vehicle.
+- Mode state is used as a posture with fixed thresholds; it does not yet set per-mode parameter bands (BOT-34).
+- The plan has no tempo: it reacts each replan, with no waves, surges or lulls (BOT-32).
 - Order delivery is nearly instant (a few ticks); realistic delays are planned with §4.
 
 ### 8.3 Planned
-- **Force allocation:** send squads where the estimated enemy strength needs them, keep a reserve, and vary priority
-  and risk with the situation and the mode's state.
-- **Pacing director:** the commander shapes only its own team's tempo: regroup and push in waves, surge when the
-  mode's state calls for it, and quiet lulls. It never spawns enemies behind a player and never uses information its
-  team does not have.
+- **Pacing director (BOT-32):** the commander shapes only its own team's tempo: regroup and push in waves, surge when
+  the mode's state calls for it, and quiet lulls. It builds on the reserve, regroup and posture above. It never spawns
+  enemies behind a player and never uses information its team does not have.
+- **Mode profiles (BOT-34):** the host's mode name selects parameter bands (§10) for the thresholds and ratios this
+  section fixes today: reserve shares, attack and defend ratios, ticket thresholds, the last-stand clock.
 
 ---
 
