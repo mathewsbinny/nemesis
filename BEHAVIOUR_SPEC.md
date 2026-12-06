@@ -186,6 +186,12 @@ tickets, time left, objective charges, flag counts).
   flags every 20 s while they walked (MP_005); `GameSquadConfig::commit_margin` / `arrive_radius_m` /
   `commit_max_s`, `PlanContext`; `nemesis-sim` phase13
   `a_squad_on_its_way_keeps_its_flag_when_the_other_is_only_slightly_better`.
+- **Urgent-defence hold (round BOT-16).** An urgent defend order (a reserve committed to a threatened own
+  objective) is held for 45 s after the last tick the commander still asked for it urgently: while the threat
+  flickers on and off, the squad is not re-tasked by the ordinary hysteresis. A new urgent order still replaces it
+  at once. One MP_005 squad flipped between defending flag 1 and attacking flag 5 every 21-38 s;
+  `GameSquadConfig::urgent_hold_s`, `GameSquad::urgent_seen_s`;
+  `an_urgent_defence_is_held_while_the_threat_flickers`.
 - It scores every objective from:
   - strategic value;
   - ownership (threatened friendly objectives score highest, then neutral, then enemy-held; safe friendly objectives
