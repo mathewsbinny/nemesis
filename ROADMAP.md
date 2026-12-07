@@ -166,16 +166,16 @@
 **Goal**: Bring Nemesis's 3D `NavMesh`, perception, aiming, and stuck-recovery up to parity with battle-tested human-fairness standards while remaining 100% engine-agnostic.
 
 ### 11.1 3D `NavMesh` Area Costs & Runtime Blocking (`nemesis-nav`)
-- [ ] Add semantic area flags & traversal cost multipliers to `NavMesh` polygons (`FENCE` / breachable barrier at `4×` cost, `STEEP_SLOPE` at `3×` cost to avoid hillside sliding, `WATER` at `10×` cost).
-- [ ] Annotate `NavPath` waypoints with breach metadata (`breach_required: bool`) when a corridor crosses a `FENCE`-tagged polygon.
-- [ ] Add timed runtime polygon blocking (`block_area(pos, radius, duration_ticks)` / `unblock_area(pos, radius)`) so unbreakable barriers and live stuck spots dynamically penalize affected polygons without rebuilding the mesh.
+- [x] Add semantic area flags & traversal cost multipliers to `NavMesh` polygons (`FENCE` / breachable barrier at `4×` cost, `STEEP_SLOPE` at `3×` cost to avoid hillside sliding, `WATER` at `10×` cost).
+- [x] Annotate `NavPath` waypoints with breach metadata (`breach_required: bool`) when a corridor crosses a `FENCE`-tagged polygon.
+- [x] Add timed runtime polygon blocking (`block_area(pos, radius, duration_ticks)` / `unblock_area(pos, radius)`) so unbreakable barriers and live stuck spots dynamically penalize affected polygons without rebuilding the mesh.
 - [ ] Support offline 0.2 m voxel / Recast-compatible 3D convex polygon mesh ingestion (consuming offline collision/terrain exports from external host toolchains without requiring in-game ray-sampling).
 
 ### 11.2 Obstacle Breaching on Stuck (`nemesis-proto`, `nemesis-nav`, `nemesis-ai`)
-- [ ] Add `ActionFlags::MELEE` (or breach action flag) to `nemesis-proto` so agents can trigger melee/breach swings across any host adapter.
-- [ ] Trigger `MELEE` automatically when following a path across a `breach_required` (`FENCE`) waypoint.
-- [ ] Add a staged stuck-recovery ladder in `TacticalAgentManager`: (1) melee/breach forward if blocked by a low/destructible barrier -> (2) jump/lateral strafe escape (consulting `TacticalMemory` stuck-escapes) -> (3) call `NavMesh::block_area` and replan around the obstacle if breaching fails.
-- [ ] Add headless scenario test in `nemesis-sim` verifying an agent breaches a destructible fence, or blocks & detours if the fence does not break.
+- [x] Add `ActionFlags::MELEE` (or breach action flag) to `nemesis-proto` so agents can trigger melee/breach swings across any host adapter.
+- [ ] Trigger `MELEE` automatically when following a path across a `breach_required` (`FENCE`) waypoint. *(BOT-44: partial — melee fires at a breach waypoint once the agent is stuck there, not on every crossing.)*
+- [x] Add a staged stuck-recovery ladder in `TacticalAgentManager`: (1) melee/breach forward if blocked by a low/destructible barrier -> (2) jump/lateral strafe escape (consulting `TacticalMemory` stuck-escapes) -> (3) call `NavMesh::block_area` and replan around the obstacle if breaching fails. *(BOT-44: in `LegExecutor`; stage 2 side-steps and jumps without consulting `TacticalMemory`.)*
+- [x] Add headless scenario test in `nemesis-sim` verifying an agent breaches a destructible fence, or blocks & detours if the fence does not break.
 
 ### 11.3 Focused vs. Peripheral FOV & Continuous Visual Awareness (`nemesis-ai`)
 - [ ] Extend `SensorConfig` with horizontal focused FOV (`~100°`), wider peripheral band (`~150°`), and vertical up/down FOV limits (zero vision behind the agent).

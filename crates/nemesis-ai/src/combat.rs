@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use nemesis_core::{AgentController, AgentRecord, DeterministicRng, SpatialProxy, WorldView};
 use nemesis_nav::{
-    LegMode, LegTransition, NavAgentProfile, NavBackend, NavEvent, NavGrid2D, NavLeg, NavMesh,
-    NavPerch, NavVehicleState, NavWorld, PathFollower, PerchRole, SeatRole, blend_steering,
-    compute_separation,
+    AreaBlocks, BLOCKED_COST, CostOverlay, LegMode, LegTransition, NavAgentProfile, NavBackend,
+    NavEvent, NavGrid2D, NavLeg, NavMesh, NavPerch, NavVehicleState, NavWorld, PathFollower,
+    PerchRole, SeatRole, blend_steering, compute_separation,
 };
 use nemesis_proto::{
     Aabb, AgentCommand, AgentId, CommandNodeId, EntityId, EntityStateFlags, FactionId,
@@ -20,6 +20,10 @@ use crate::commander::{
     plan_forces,
 };
 use crate::concealment::{ConcealmentGrid, GrassView};
+use crate::cover::{
+    CoverEnd, CoverEvent, CoverOrder, CoverPhase, CoverSource, CoverSpot, CoverState, CoverStats,
+    CoverTuning, CoverView, search_cover,
+};
 use crate::decision::{TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
 use crate::domains::{
     AgentRole, FixedWingState, drive_fixed_wing, drive_naval_craft, drive_rotary_wing,
@@ -78,6 +82,40 @@ fn agent_of_member(squads: &GameSquads, team: FactionId, member: MemberId) -> Op
         .flat_map(|s| s.members.iter())
         .find(|m| m.member == member)
         .and_then(|m| m.agent)
+}
+
+/// A cover event of one agent (round BOT-44), for the host's log.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct AgentCoverEvent {
+    pub agent: AgentId,
+    pub entity: EntityId,
+    pub event: CoverEvent,
+}
+
+/// An agent's cover state (round BOT-44; telemetry, the host's log).
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct CoverStatus {
+    pub phase: CoverPhase,
+    pub spot: Option<CoverSpot>,
+    pub stats: CoverStats,
+}
+
+/// A plan overlay plus the runtime blocks (ROADMAP 11.1, round BOT-44): a blocked point on the ground costs
+/// [`BLOCKED_COST`] times the travel through it (per mille of travel time: `(BLOCKED_COST - 1) * 1000`).
+struct BlockedOverlay<'a> {
+    inner: &'a dyn CostOverlay,
+    blocks: &'a AreaBlocks,
+}
+
+impl CostOverlay for BlockedOverlay<'_> {
+    fn cost_per_mille(&self, mode: LegMode, p: Vec3) -> u32 {
+        let base = self.inner.cost_per_mille(mode, p);
+        if matches!(mode, LegMode::Foot | LegMode::Ground) && self.blocks.is_blocked(p) {
+            base.saturating_add(((BLOCKED_COST - 1.0) * 1000.0) as u32)
+        } else {
+            base
+        }
+    }
 }
 
 /// Finds a deterministic cover position near `agent_pos` that breaks line-of-sight to `threat_pos`.
@@ -145,6 +183,8 @@ struct PerAgentState {
     last_threat_seen: Option<Tick>,
     /// An armed driver's vantage points (round BOT-45b).
     overwatch: Overwatch,
+    /// Dynamic cover (round BOT-44).
+    cover: CoverState,
 }
 
 impl PerAgentState {
@@ -164,6 +204,7 @@ impl PerAgentState {
             zoom_since: None,
             last_threat_seen: None,
             overwatch: Overwatch::default(),
+            cover: CoverState::default(),
         }
     }
 }
@@ -247,6 +288,13 @@ pub struct TacticalAgentManager {
     tactical_bandits: BTreeMap<FactionId, TacticalBandit>,
     opponent_models: BTreeMap<FactionId, OpponentModel>,
     cover_reservations: CoverReservationTable,
+    /// Dynamic cover (round BOT-44): tunings, per-agent biases (personality hooks, BOT-19), and the events for the
+    /// host since its last `take_cover_events`.
+    cover_tuning: CoverTuning,
+    cover_bias: BTreeMap<u32, f32>,
+    cover_events: Vec<AgentCoverEvent>,
+    /// Runtime blocks over stuck spots (ROADMAP 11.1 / 11.2, round BOT-44), priced into every plan.
+    area_blocks: AreaBlocks,
     /// The host's game squads, leaders, squad orders and request boards (`crate::game_squad`).
     game_squads: GameSquads,
     /// Squad actions for the host (`take_squad_actions`).
@@ -351,6 +399,10 @@ impl TacticalAgentManager {
             tactical_bandits: BTreeMap::new(),
             opponent_models: BTreeMap::new(),
             cover_reservations: CoverReservationTable::new(2.0),
+            cover_tuning: CoverTuning::default(),
+            cover_bias: BTreeMap::new(),
+            cover_events: Vec::new(),
+            area_blocks: AreaBlocks::new(),
             game_squads: GameSquads::new(GameSquadConfig::default()),
             squad_actions: Vec::new(),
             agent_positions: BTreeMap::new(),
@@ -828,6 +880,54 @@ impl TacticalAgentManager {
         &self.cover_reservations
     }
 
+    /// Cover tunings (round BOT-44).
+    pub fn set_cover_tuning(&mut self, tuning: CoverTuning) {
+        self.cover_tuning = tuning;
+    }
+
+    pub fn cover_tuning(&self) -> &CoverTuning {
+        &self.cover_tuning
+    }
+
+    /// A bot's leaning to cover (round BOT-44; a personality hook for BOT-19): added to its take-cover score
+    /// (about -0.3 bold to +0.3 careful); 0 by default.
+    pub fn set_cover_bias(&mut self, agent_index: u32, bias: f32) {
+        if bias == 0.0 {
+            self.cover_bias.remove(&agent_index);
+        } else {
+            self.cover_bias.insert(agent_index, bias.clamp(-1.0, 1.0));
+        }
+    }
+
+    /// An agent's cover state (round BOT-44).
+    pub fn cover_status(&self, agent: AgentId) -> Option<CoverStatus> {
+        self.agents.get(&agent).map(|st| CoverStatus {
+            phase: st.cover.phase,
+            spot: st.cover.spot,
+            stats: st.cover.stats,
+        })
+    }
+
+    /// The cover events since the last call (round BOT-44; at most the last 4096 are kept).
+    pub fn take_cover_events(&mut self) -> Vec<AgentCoverEvent> {
+        std::mem::take(&mut self.cover_events)
+    }
+
+    /// The runtime blocks the stuck ladder placed (ROADMAP 11.1 / 11.2).
+    pub fn area_blocks(&self) -> &AreaBlocks {
+        &self.area_blocks
+    }
+
+    /// Blocks an area for every plan for `duration_ticks` (ROADMAP 11.1: an unbreakable barrier the host knows of).
+    pub fn block_area(&mut self, pos: Vec3, radius: f32, duration_ticks: u64) {
+        self.area_blocks.block_area(pos, radius, duration_ticks);
+    }
+
+    /// Lifts the blocks centred within `radius` of `pos`; returns how many.
+    pub fn unblock_area(&mut self, pos: Vec3, radius: f32) -> usize {
+        self.area_blocks.unblock_area(pos, radius)
+    }
+
     /// Assigns a kit/support role (`Rifleman`, `Medic`, `Engineer`, `Support`, `AntiArmor`).
     pub fn set_agent_role(&mut self, agent_index: u32, role: AgentRole) {
         self.role_overrides.insert(agent_index, role);
@@ -1100,6 +1200,9 @@ impl TacticalAgentManager {
                         .map_or(0.0, |h| (h.current / h.max.max(1.0)).clamp(0.0, 1.0));
                     if !alive {
                         self.cover_reservations.release(agent_id);
+                        if let Some(st) = self.agents.get_mut(&agent_id) {
+                            st.cover.reset();
+                        }
                     }
                     status_reports.push(Report {
                         sender: node.id,
@@ -1606,6 +1709,7 @@ impl AgentController for TacticalAgentManager {
             spots.retain(|_, t| (world.tick.0.saturating_sub(t.0) as f32) * dt <= window);
         }
         self.ensure_nav_grid(world.spatial);
+        self.area_blocks.set_now(world.tick.0);
         self.step_command_layer(world);
     }
 
@@ -1902,12 +2006,110 @@ impl AgentController for TacticalAgentManager {
         let reloading_or_empty = st.weapon.is_reloading() || st.weapon.needs_reload();
         let high_suppression = st.weapon.suppression >= 0.4;
         let cover_hp_threshold = 0.58 + 0.24 * readiness;
+        // Dynamic cover through the navigation world (round BOT-44): on foot, the navigation world's baked cover or
+        // the run-time fallback, held by the cover state machine (crate::cover). Without a navigation world the
+        // simple world's obstacle boxes, as before.
+        let seated_now = world
+            .components
+            .flags
+            .get(agent.entity_id)
+            .is_some_and(|f| f.contains(EntityStateFlags::IN_VEHICLE));
+        let nav_cover = self.nav_world.is_some() && domain == LocomotionDomain::Foot && !seated_now;
+        let cover_tuning = self.cover_tuning;
+        let under_fire = recently_hit || high_suppression;
+        let holding_cover = nav_cover && st.cover.active();
         let need_cover_check = primary.is_some()
             && (health_ratio < cover_hp_threshold
                 || recently_hit
                 || reloading_or_empty
-                || high_suppression);
-        let cover_pos = if need_cover_check {
+                || high_suppression
+                || holding_cover);
+        let pressure = nav_cover
+            && squad_order
+                .map(|(p, _)| p)
+                .or(st.objective)
+                .is_some_and(|o| {
+                    Vec3::new(o.x - my_pos.x, o.y - my_pos.y, 0.0).length()
+                        <= cover_tuning.pressure_radius_m
+                });
+        st.cover.ensure_seed(
+            u64::from(agent.agent_id.index()).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x44,
+        );
+        let cover_pos = if nav_cover {
+            match (primary, self.nav_world.as_deref()) {
+                (Some(p), Some(nw)) => {
+                    let version = nw.version();
+                    if st.cover.active() {
+                        let _ = st.cover.validate(
+                            nw,
+                            p.last_known_pos,
+                            world.tick,
+                            version,
+                            &cover_tuning,
+                        );
+                    }
+                    if need_cover_check && !st.cover.active() && st.cover.may_search(world.tick) {
+                        let me = agent.agent_id;
+                        let reservations = &self.cover_reservations;
+                        let taken = |q: Vec3| reservations.is_taken(me, q);
+                        let prefer_full = health_ratio < cover_hp_threshold || reloading_or_empty;
+                        let found = search_cover(
+                            nw,
+                            my_pos,
+                            p.last_known_pos,
+                            &cover_tuning,
+                            prefer_full,
+                            &taken,
+                        )
+                        .or_else(|| {
+                            // The simple world's obstacle boxes, where a host has them.
+                            self.cover_reservations
+                                .claim_cover(
+                                    CoverQuery {
+                                        agent: agent.agent_id,
+                                        agent_pos: my_pos,
+                                        threat_pos: p.last_known_pos,
+                                        domain,
+                                        search_radius: cover_tuning.search_radius_m,
+                                    },
+                                    world.spatial,
+                                    nav,
+                                )
+                                .map(|pos| CoverSpot {
+                                    pos,
+                                    face: Vec3::new(
+                                        p.last_known_pos.x - pos.x,
+                                        p.last_known_pos.y - pos.y,
+                                        0.0,
+                                    )
+                                    .normalize_or_zero(),
+                                    height: 1.6,
+                                    full: true,
+                                    destructible: false,
+                                    exposure: 0,
+                                    source: CoverSource::Obstacle,
+                                    peek: None,
+                                })
+                        });
+                        match found {
+                            Some(spot) => st.cover.claim(spot, world.tick, version),
+                            None => st.cover.search_failed(world.tick, &cover_tuning),
+                        }
+                    }
+                }
+                _ => {
+                    if st.cover.active() {
+                        st.cover
+                            .leave(CoverEnd::Recovered, world.tick, &cover_tuning);
+                    }
+                }
+            }
+            match st.cover.spot {
+                Some(s) => self.cover_reservations.claim_point(agent.agent_id, s.pos),
+                None => self.cover_reservations.release(agent.agent_id),
+            }
+            st.cover.spot.map(|s| s.pos)
+        } else if need_cover_check {
             primary.and_then(|p| {
                 self.cover_reservations.claim_cover(
                     CoverQuery {
@@ -1929,6 +2131,21 @@ impl AgentController for TacticalAgentManager {
         let risk_mod = active_order.map_or(0.0, |o| o.acceptable_risk * 0.25);
         let reload_bonus = if reloading_or_empty { 0.45 } else { 0.0 };
         let readiness_cover_bonus = (readiness - 0.5) * 0.20;
+        let personal_cover_bias = self
+            .cover_bias
+            .get(&agent.agent_id.index())
+            .copied()
+            .unwrap_or(0.0);
+        let hold_bonus = if nav_cover && st.cover.phase.in_cover() {
+            cover_tuning.hold_bonus
+        } else {
+            0.0
+        };
+        let pressure_penalty = if pressure {
+            cover_tuning.pressure_penalty
+        } else {
+            0.0
+        };
         let take_cover_score = if cover_pos.is_some() && need_cover_check {
             (0.55
                 + (1.0 - health_ratio) * 0.75
@@ -1937,6 +2154,9 @@ impl AgentController for TacticalAgentManager {
                 + reload_bonus
                 + readiness_cover_bonus
                 + mode_band.agent.cover_bias
+                + personal_cover_bias
+                + hold_bonus
+                - pressure_penalty
                 - risk_mod)
                 .max(0.0)
         } else {
@@ -2143,7 +2363,12 @@ impl AgentController for TacticalAgentManager {
             );
             let in_range = st.weapon.game.is_none_or(|g| g.infinite)
                 || my_pos.distance(threat.last_known_pos) <= LIMITED_AMMO_FIRE_M;
+            // Hidden in cover (round BOT-44): no shots into the cover's own wall; peeks fire.
+            let hidden_in_cover = nav_cover
+                && chosen_intent == TacticalIntent::TakeCover
+                && st.cover.phase == CoverPhase::Hidden;
             if (threat.currently_visible || suppress_order || suppress_lost)
+                && !hidden_in_cover
                 && in_range
                 && allowed_to_fire
                 && ready_to_fire
@@ -2156,12 +2381,58 @@ impl AgentController for TacticalAgentManager {
             st.zoom_since = None;
         }
 
+        // Dynamic cover (round BOT-44): this tick's time in or out of cover; with cover chosen, the state machine's
+        // order (run, hide, peek); another choice gives the spot up.
+        let mut cover_order: Option<CoverOrder> = None;
+        if nav_cover {
+            let view = CoverView {
+                now: world.tick,
+                dt_s: world.dt_seconds,
+                pos: my_pos,
+                threat: primary.map(|p| (p.last_known_pos, p.currently_visible)),
+                health: health_ratio,
+                recently_hit,
+                under_fire,
+                reloading: reloading_or_empty,
+                pressure,
+                medic: role == AgentRole::Medic,
+            };
+            st.cover.count(&view);
+            if st.cover.active() {
+                if chosen_intent == TacticalIntent::TakeCover && support_goal.is_none() {
+                    cover_order = Some(st.cover.tick(&view, &cover_tuning));
+                } else {
+                    st.cover
+                        .leave(CoverEnd::Superseded, world.tick, &cover_tuning);
+                }
+                if !st.cover.active() {
+                    self.cover_reservations.release(agent.agent_id);
+                }
+            }
+            for ev in st.cover.take_events() {
+                if self.cover_events.len() >= 4096 {
+                    self.cover_events.remove(0);
+                }
+                self.cover_events.push(AgentCoverEvent {
+                    agent: agent.agent_id,
+                    entity: agent.entity_id,
+                    event: ev,
+                });
+            }
+        }
+
         // Locomotion channel via composable Hierarchical Task tree (prioritizing kit support goal).
         let (target_goal, desired_speed, crouch) = if let Some(s_goal) = support_goal {
             (Some(s_goal), 5.0, false)
         } else {
             match chosen_intent {
-                TacticalIntent::TakeCover => (cover_pos, 5.5, true),
+                TacticalIntent::TakeCover => match cover_order {
+                    // The state machine's goal: the spot while running to it; none at it (it steps there itself).
+                    Some(o) => (o.goal, 5.5, o.crouch),
+                    // Left this tick (quiet, held too long): carry on to the objective.
+                    None if nav_cover => (st.objective, 4.5, false),
+                    None => (cover_pos, 5.5, true),
+                },
                 TacticalIntent::EngageThreat => {
                     let goal = primary.and_then(|p| {
                         if my_pos.distance(p.last_known_pos) > 15.0 {
@@ -2606,9 +2877,41 @@ impl AgentController for TacticalAgentManager {
                     memory: self.tactical_memories.get(&my_faction),
                     jitter_seed: st.jitter_seed,
                 };
+                let priced = BlockedOverlay {
+                    inner: &overlay,
+                    blocks: &self.area_blocks,
+                };
                 let _ = st
                     .legs
-                    .tick(nw, &leg_agent, nav_goal, world.tick, &overlay, &mut intents);
+                    .tick(nw, &leg_agent, nav_goal, world.tick, &priced, &mut intents);
+            }
+            // The stuck ladder's third stage (ROADMAP 11.2): a runtime block over the spot it could not pass, priced
+            // into every plan until it lapses (11.1).
+            if let Some((centre, radius)) = st.legs.take_block_request() {
+                self.area_blocks
+                    .block_area(centre, radius, u64::from(st.legs.tuning.block_ticks));
+            }
+            // At the cover spot (round BOT-44): step into it or out to peek, crouch behind half cover, heal.
+            if let Some(o) = cover_order {
+                if let Some(to) = o.steer_to {
+                    intents.locomotion.move_dir =
+                        Vec3::new(to.x - my_pos.x, to.y - my_pos.y, 0.0).normalize_or_zero();
+                    intents.locomotion.desired_speed = 2.5;
+                } else if o.goal.is_none() {
+                    intents.locomotion.move_dir = Vec3::ZERO;
+                    intents.locomotion.desired_speed = 0.0;
+                }
+                intents.locomotion.crouch = o.crouch;
+                intents.locomotion.sprint = false;
+                if !o.allow_fire {
+                    intents.engagement.fire_primary = false;
+                    intents.engagement.zoom = false;
+                }
+                if o.heal {
+                    intents.engagement.desired_slot = Some(2);
+                    intents.engagement.heal_or_revive = true;
+                    intents.engagement.use_gadget = true;
+                }
             }
             // A pilot fires its craft's own gun only with the nose on the target (round BOT-15).
             match st.legs.pilot_output().copied() {

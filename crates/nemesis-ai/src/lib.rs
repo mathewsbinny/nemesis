@@ -7,6 +7,7 @@ pub mod combat;
 pub mod command;
 pub mod commander;
 pub mod concealment;
+pub mod cover;
 pub mod decision;
 pub mod domains;
 pub mod flight;
@@ -31,8 +32,8 @@ pub mod vehicles;
 
 pub use channels::{AgentIntents, AimChannel, EngagementChannel, IntentChannel, LocomotionChannel};
 pub use combat::{
-    LIMITED_AMMO_FIRE_M, NavAgentStatus, QUIET_RELOAD_S, TacticalAgentManager, TacticalIntent,
-    ZOOM_MIN_M, ZOOM_SETTLE_S, find_cover_position,
+    AgentCoverEvent, CoverStatus, LIMITED_AMMO_FIRE_M, NavAgentStatus, QUIET_RELOAD_S,
+    TacticalAgentManager, TacticalIntent, ZOOM_MIN_M, ZOOM_SETTLE_S, find_cover_position,
 };
 pub use command::{
     CommandGraph, CommandNode, MissionType, Order, OrderProgress, OrderRequest, Report, ReportKind,
@@ -46,6 +47,11 @@ pub use commander::{
 pub use concealment::{
     ConcealmentGrid, ConcealmentParts, FoliageVolume, GrassView, GroundCover, SightLine,
     concealment,
+};
+pub use cover::{
+    CoverEnd, CoverEvent, CoverEventKind, CoverOrder, CoverPhase, CoverSource, CoverSpot,
+    CoverState, CoverStats, CoverTuning, CoverView, check_spot, peek_point, sample_cover,
+    search_cover, spot_cost,
 };
 pub use decision::{Brain, TaskNode, TaskStatus, UtilityArbitrator, UtilityScore};
 pub use domains::{

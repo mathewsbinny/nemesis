@@ -52,6 +52,8 @@ pub struct EngagementChannel {
     pub desired_slot: Option<u8>,
     /// Fire the seat's countermeasure weapon: flares, or a BF1943 aircraft's bombs (round BOT-15).
     pub countermeasure: bool,
+    /// A melee swing (ROADMAP 11.2: the stuck ladder's first stage at a breachable barrier).
+    pub melee: bool,
 }
 
 /// High-level semantic intent channel for hosts that consume tactical orders directly.
@@ -130,6 +132,9 @@ impl AgentIntents {
         }
         if self.engagement.countermeasure {
             actions |= ActionFlags::FIRE_COUNTERMEASURE.0;
+        }
+        if self.engagement.melee {
+            actions |= ActionFlags::MELEE.0;
         }
 
         AgentCommand {

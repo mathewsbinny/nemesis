@@ -153,11 +153,20 @@ human in that seat.
 - **Built:** navigation through the host's `NavWorld` (polygon A* with deterministic tie-breaks, string pulling);
   steering with separation; cover-slot deconfliction; vantage points and perches; stuck-escape memory; legs that use
   the host's movement commands (including jumps and seats).
+- **Built (BOT-44) — dynamic cover:** `TakeCover` queries the host's `NavWorld::cover` (baked points, which leave out
+  cover whose destructible part has changed state) and, with no baked point within 12 m, samples navmesh border
+  edges with ray and sight tests. A spot is scored by distance, exposure, height, destructibility and objective
+  pressure, with a per-agent cover bias; spots are reserved per agent, so no two bots stack. A held spot is checked
+  again every 15 ticks and at once when the world changes; destroyed or exposed cover is dropped. In cover: crouch
+  behind half cover, stand to peek, step out past full cover to fire, no peeking while reloading or hurt, and a
+  medic heals there. Leaves on recovery, quiet, pressure or a hold limit.
+- **Built (BOT-44) — area costs and stuck ladder (ROADMAP 11.1 / 11.2):** fences 4x, steep slopes 3x, water 10x
+  (foot); paths across a fence carry `breach_required`; timed `block_area` / `unblock_area`. A stuck agent at a
+  breach swings melee (`ActionFlags::MELEE`), then side-steps and jumps, then blocks the area ahead and replans.
 - **Planned — move like a player:**
   - strafing in fights;
   - stance driven by a suppression meter (crouch or prone under fire);
   - sprinting from cover to cover;
-  - reloading and healing behind cover first;
   - backing off when hurt;
   - route variety (per-bot cost noise, flank lanes, learned danger) instead of one shortest path.
 

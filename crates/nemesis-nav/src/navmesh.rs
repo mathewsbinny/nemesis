@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 use nemesis_proto::{LocomotionDomain, Vec3};
 
 use crate::backend::{NavBackend, NavPath};
+use crate::blocking::{AreaBlocks, FENCE_COST, STEEP_SLOPE_COST, WATER_COST};
 
 /// Unique polygon identifier inside a `NavMesh`.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
@@ -21,6 +22,11 @@ impl PolyFlags {
     pub const VEHICLE_OK: Self = Self(1 << 1);
     pub const WATER: Self = Self(1 << 2);
     pub const DISABLED: Self = Self(1 << 3);
+    /// A breachable barrier (a fence, a low wall): walkable at [`FENCE_COST`], and a path across it is marked
+    /// `breach_required` (ROADMAP 11.1).
+    pub const FENCE: Self = Self(1 << 4);
+    /// A slope steep enough to slide on: walkable at [`STEEP_SLOPE_COST`] (ROADMAP 11.1).
+    pub const STEEP_SLOPE: Self = Self(1 << 5);
 
     #[inline]
     pub const fn contains(self, other: Self) -> bool {
@@ -84,6 +90,43 @@ impl NavPoly {
 pub struct NavMesh {
     polys: BTreeMap<PolyId, NavPoly>,
     vertical_tolerance: f32,
+    /// Timed runtime blocks (ROADMAP 11.1).
+    blocks: AreaBlocks,
+}
+
+/// A path with per-waypoint breach metadata (ROADMAP 11.1): `breach_required[i]` is set when the stretch that ends
+/// at waypoint `i` crosses a [`PolyFlags::FENCE`] polygon.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct MeshPath {
+    pub path: NavPath,
+    pub breach_required: Vec<bool>,
+}
+
+/// The traversal cost multiplier of a polygon's area for a domain (ROADMAP 11.1): [`FENCE_COST`],
+/// [`STEEP_SLOPE_COST`] and, for land domains, [`WATER_COST`] multiply; air ignores area costs.
+pub fn area_cost(flags: PolyFlags, domain: LocomotionDomain) -> f32 {
+    if matches!(
+        domain,
+        LocomotionDomain::RotaryAir | LocomotionDomain::FixedWingAir
+    ) {
+        return 1.0;
+    }
+    let mut k = 1.0;
+    if flags.contains(PolyFlags::FENCE) {
+        k *= FENCE_COST;
+    }
+    if flags.contains(PolyFlags::STEEP_SLOPE) {
+        k *= STEEP_SLOPE_COST;
+    }
+    if flags.contains(PolyFlags::WATER)
+        && !matches!(
+            domain,
+            LocomotionDomain::Naval | LocomotionDomain::Amphibious
+        )
+    {
+        k *= WATER_COST;
+    }
+    k
 }
 
 impl NavMesh {
@@ -91,7 +134,97 @@ impl NavMesh {
         Self {
             polys: BTreeMap::new(),
             vertical_tolerance: vertical_tolerance.max(0.5),
+            blocks: AreaBlocks::new(),
         }
+    }
+
+    /// Advances the mesh's clock (runtime blocks lapse); true if a block lapsed.
+    pub fn set_now(&mut self, now: u64) -> bool {
+        self.blocks.set_now(now)
+    }
+
+    /// Penalises the ways through a circle (plan) of `radius` metres around `pos` for `duration_ticks` (ROADMAP 11.1):
+    /// an unbreakable barrier or a live stuck spot, routed around without rebuilding the mesh.
+    pub fn block_area(&mut self, pos: Vec3, radius: f32, duration_ticks: u64) {
+        self.blocks.block_area(pos, radius, duration_ticks);
+    }
+
+    /// Lifts the blocks centred within `radius` metres of `pos`; returns how many.
+    pub fn unblock_area(&mut self, pos: Vec3, radius: f32) -> usize {
+        self.blocks.unblock_area(pos, radius)
+    }
+
+    /// The runtime blocks.
+    pub fn blocks(&self) -> &AreaBlocks {
+        &self.blocks
+    }
+
+    /// Whether a stretch (plan) passes through a live block. A stretch that starts inside or on a block's rim (an
+    /// agent at the block it just set ahead of itself) counts only if it goes deeper, so the way back stays open.
+    fn seg_blocked(&self, a: Vec3, b: Vec3) -> bool {
+        self.blocks.blocks().iter().any(|blk| {
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let l2 = dx * dx + dy * dy;
+            let k = if l2 > 1e-9 {
+                (((blk.center.x - a.x) * dx + (blk.center.y - a.y) * dy) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (px, py) = (a.x + dx * k - blk.center.x, a.y + dy * k - blk.center.y);
+            let closest = (px * px + py * py).sqrt();
+            let (ax, ay) = (a.x - blk.center.x, a.y - blk.center.y);
+            let from_a = (ax * ax + ay * ay).sqrt();
+            closest < blk.radius && (from_a > blk.radius + 0.05 || closest < from_a - 0.25)
+        })
+    }
+
+    /// A step's cost multiplier: the entered polygon's area cost, times [`crate::BLOCKED_COST`] when the step's way
+    /// (from `from` through the portal to the polygon's centroid) passes through a live block.
+    fn step_cost(&self, from: Vec3, portal: Vec3, next: &NavPoly, domain: LocomotionDomain) -> f32 {
+        let blocked = !self.blocks.is_empty()
+            && (self.seg_blocked(from, portal) || self.seg_blocked(portal, next.centroid));
+        let k = if blocked {
+            crate::blocking::BLOCKED_COST
+        } else {
+            1.0
+        };
+        area_cost(next.flags, domain) * k
+    }
+
+    /// A path with breach metadata (ROADMAP 11.1; see [`MeshPath`]).
+    pub fn find_path_annotated(
+        &self,
+        start: Vec3,
+        goal: Vec3,
+        domain: LocomotionDomain,
+    ) -> Option<MeshPath> {
+        let (path, corridor) = self.search(start, goal, domain)?;
+        let fences: Vec<&NavPoly> = corridor
+            .iter()
+            .filter_map(|id| self.polys.get(id))
+            .filter(|p| p.flags.contains(PolyFlags::FENCE))
+            .collect();
+        let mut prev = start;
+        let breach_required = path
+            .waypoints
+            .iter()
+            .map(|&w| {
+                let len = Vec3::new(w.x - prev.x, w.y - prev.y, 0.0).length();
+                let n = ((len / 0.5).ceil() as usize).max(1);
+                let crosses = (0..=n).any(|k| {
+                    let q = prev + (w - prev).scale(k as f32 / n as f32);
+                    fences
+                        .iter()
+                        .any(|f| f.contains_point_3d(q, self.vertical_tolerance))
+                });
+                prev = w;
+                crosses
+            })
+            .collect();
+        Some(MeshPath {
+            path,
+            breach_required,
+        })
     }
 
     /// Adds a convex polygon to the navmesh.
@@ -194,6 +327,7 @@ impl NavMesh {
     }
 }
 
+/// Whether a polygon admits a domain (a fence or a steep slope stays walkable at its area cost).
 fn poly_allows_domain(flags: PolyFlags, domain: LocomotionDomain) -> bool {
     if flags.contains(PolyFlags::DISABLED) {
         return false;
@@ -245,21 +379,40 @@ impl NavBackend for NavMesh {
     }
 
     fn find_path(&self, start: Vec3, goal: Vec3, domain: LocomotionDomain) -> Option<NavPath> {
+        self.search(start, goal, domain).map(|(p, _)| p)
+    }
+}
+
+impl NavMesh {
+    /// A* over the polygons, priced by distance x portal multiplier x the entered polygon's area cost and blocks
+    /// (every factor is at least 1, so the straight-line heuristic stays admissible); the path and its corridor.
+    fn search(
+        &self,
+        start: Vec3,
+        goal: Vec3,
+        domain: LocomotionDomain,
+    ) -> Option<(NavPath, Vec<PolyId>)> {
         if matches!(
             domain,
             LocomotionDomain::RotaryAir | LocomotionDomain::FixedWingAir
         ) {
-            return Some(NavPath {
-                waypoints: vec![start, goal],
-            });
+            return Some((
+                NavPath {
+                    waypoints: vec![start, goal],
+                },
+                Vec::new(),
+            ));
         }
 
         let start_poly = self.locate_polygon(start, domain)?;
         let goal_poly = self.locate_polygon(goal, domain)?;
         if start_poly == goal_poly {
-            return Some(NavPath {
-                waypoints: vec![goal],
-            });
+            return Some((
+                NavPath {
+                    waypoints: vec![goal],
+                },
+                vec![start_poly],
+            ));
         }
 
         let mut open = BinaryHeap::new();
@@ -275,14 +428,17 @@ impl NavBackend for NavMesh {
         while let Some(cur) = open.pop() {
             if cur.poly == goal_poly {
                 let mut portals: Vec<(Vec3, Vec3)> = Vec::new();
+                let mut corridor = vec![goal_poly];
                 let mut node = goal_poly;
                 while let Some(&(prev, left, right)) = came_from.get(&node) {
                     portals.push((left, right));
+                    corridor.push(prev);
                     node = prev;
                 }
                 portals.reverse();
+                corridor.reverse();
                 let waypoints = funnel_smooth(start, goal, &portals);
-                return Some(NavPath { waypoints });
+                return Some((NavPath { waypoints }, corridor));
             }
 
             let Some(cur_poly) = self.polys.get(&cur.poly) else {
@@ -297,7 +453,16 @@ impl NavBackend for NavMesh {
                 if !poly_allows_domain(next_poly.flags, domain) {
                     continue;
                 }
-                let step = cur_poly.centroid.distance(next_poly.centroid) * portal.cost_multiplier;
+                // The way out of the start polygon starts at the agent, not at its centroid (a block just ahead
+                // of an agent must not price every way out).
+                let from = if cur.poly == start_poly {
+                    start
+                } else {
+                    cur_poly.centroid
+                };
+                let step = cur_poly.centroid.distance(next_poly.centroid)
+                    * portal.cost_multiplier
+                    * self.step_cost(from, portal.portal_midpoint, next_poly, domain);
                 let tentative_g = cur_g + step;
                 if tentative_g < g_score.get(&portal.neighbor).copied().unwrap_or(f32::MAX) {
                     came_from.insert(
@@ -404,6 +569,7 @@ fn tri_area_2d(a: Vec3, b: Vec3, c: Vec3) -> f32 {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -483,5 +649,103 @@ mod tests {
             LocomotionDomain::Tracked,
         );
         assert!(blocked.is_none());
+    }
+
+    fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<Vec3> {
+        vec![
+            Vec3::new(x0, y0, 0.0),
+            Vec3::new(x1, y0, 0.0),
+            Vec3::new(x1, y1, 0.0),
+            Vec3::new(x0, y1, 0.0),
+        ]
+    }
+
+    /// Two rooms (A west, B east) joined by a short way (M2, y 6-8) and a longer one (M1, y 0-2).
+    fn two_ways(short_flags: PolyFlags) -> NavMesh {
+        let mut mesh = NavMesh::new(1.5);
+        mesh.add_polygon(PolyId(1), rect(0.0, 0.0, 2.0, 10.0), PolyFlags::WALKABLE);
+        mesh.add_polygon(PolyId(2), rect(8.0, 0.0, 10.0, 10.0), PolyFlags::WALKABLE);
+        mesh.add_polygon(PolyId(3), rect(2.0, 0.0, 8.0, 2.0), PolyFlags::WALKABLE);
+        mesh.add_polygon(PolyId(4), rect(2.0, 6.0, 8.0, 8.0), short_flags);
+        mesh.connect_portals(PolyId(1), PolyId(3), Vec3::new(2.0, 1.0, 0.0), 1.0);
+        mesh.connect_portals(PolyId(3), PolyId(2), Vec3::new(8.0, 1.0, 0.0), 1.0);
+        mesh.connect_portals(PolyId(1), PolyId(4), Vec3::new(2.0, 7.0, 0.0), 1.0);
+        mesh.connect_portals(PolyId(4), PolyId(2), Vec3::new(8.0, 7.0, 0.0), 1.0);
+        mesh
+    }
+
+    fn goes_north(p: &NavPath) -> bool {
+        p.waypoints.iter().any(|w| w.y > 5.0)
+    }
+
+    const A: Vec3 = Vec3::new(1.0, 5.0, 0.0);
+    const B: Vec3 = Vec3::new(9.0, 5.0, 0.0);
+
+    #[test]
+    fn area_costs_price_fences_slopes_and_water() {
+        let foot = LocomotionDomain::Foot;
+        assert_eq!(area_cost(PolyFlags::WALKABLE, foot), 1.0);
+        assert_eq!(
+            area_cost(PolyFlags(PolyFlags::WALKABLE.0 | PolyFlags::FENCE.0), foot),
+            FENCE_COST
+        );
+        assert_eq!(
+            area_cost(
+                PolyFlags(PolyFlags::WALKABLE.0 | PolyFlags::STEEP_SLOPE.0),
+                foot
+            ),
+            STEEP_SLOPE_COST
+        );
+        let ford = PolyFlags(PolyFlags::WALKABLE.0 | PolyFlags::WATER.0);
+        assert_eq!(area_cost(ford, foot), WATER_COST);
+        assert_eq!(area_cost(ford, LocomotionDomain::Naval), 1.0);
+        assert_eq!(area_cost(ford, LocomotionDomain::RotaryAir), 1.0);
+        // The short way is taken while plain, avoided as a fence (4x), a slope (3x) or a ford (10x).
+        assert!(goes_north(
+            &two_ways(PolyFlags::WALKABLE)
+                .find_path(A, B, foot)
+                .expect("path")
+        ));
+        for f in [PolyFlags::FENCE, PolyFlags::STEEP_SLOPE, PolyFlags::WATER] {
+            let mesh = two_ways(PolyFlags(PolyFlags::WALKABLE.0 | f.0));
+            let p = mesh.find_path(A, B, foot).expect("path");
+            assert!(!goes_north(&p), "{f:?}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_across_a_fence_is_marked_breach_required() {
+        let mut mesh = two_ways(PolyFlags(PolyFlags::WALKABLE.0 | PolyFlags::FENCE.0));
+        let around = mesh
+            .find_path_annotated(A, B, LocomotionDomain::Foot)
+            .expect("path");
+        assert_eq!(around.breach_required.len(), around.path.waypoints.len());
+        assert!(around.breach_required.iter().all(|b| !b), "{around:?}");
+        // With the long way gone, the only way crosses the fence: still routed (a cost, not a wall), and marked.
+        mesh.set_polygon_flags(PolyId(3), PolyFlags::DISABLED);
+        let through = mesh
+            .find_path_annotated(A, B, LocomotionDomain::Foot)
+            .expect("path through the fence");
+        assert!(goes_north(&through.path));
+        assert!(through.breach_required.iter().any(|b| *b), "{through:?}");
+    }
+
+    #[test]
+    fn runtime_blocks_detour_until_they_lapse() {
+        let mut mesh = two_ways(PolyFlags::WALKABLE);
+        let foot = LocomotionDomain::Foot;
+        mesh.set_now(100);
+        mesh.block_area(Vec3::new(5.0, 7.0, 0.0), 1.0, 60);
+        assert!(!goes_north(&mesh.find_path(A, B, foot).expect("path")));
+        // Still routed when the block covers the only way.
+        let mut only = mesh.clone();
+        only.set_polygon_flags(PolyId(3), PolyFlags::DISABLED);
+        assert!(only.find_path(A, B, foot).is_some());
+        // Lapsed, or lifted: the short way again.
+        let mut lifted = mesh.clone();
+        assert_eq!(lifted.unblock_area(Vec3::new(5.0, 7.0, 0.0), 0.5), 1);
+        assert!(goes_north(&lifted.find_path(A, B, foot).expect("path")));
+        assert!(mesh.set_now(160));
+        assert!(goes_north(&mesh.find_path(A, B, foot).expect("path")));
     }
 }

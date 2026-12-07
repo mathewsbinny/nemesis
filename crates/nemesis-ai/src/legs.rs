@@ -76,6 +76,11 @@ pub struct LegStats {
     pub ride_stalls: u32,
     /// Seats the plan did not use that the agent left (round BOT-MODES-2; also counted in `ride_stalls`).
     pub off_plan_seats: u32,
+    /// The stuck ladder's stages taken (ROADMAP 11.2, round BOT-44): melee at a breach, side-step and jump, runtime
+    /// block and replan.
+    pub stuck_melee: u32,
+    pub stuck_sidesteps: u32,
+    pub stuck_blocks: u32,
 }
 
 /// The agent as the executor sees it this tick.
@@ -143,6 +148,17 @@ pub struct LegTuning {
     pub check_every: u32,
     /// Ticks per second (seat waits are planned in seconds).
     pub tick_hz: u32,
+    /// The stuck ladder (ROADMAP 11.2): a stuck replan within this distance (plan, metres) of the last one, and
+    /// within `ladder_window_ticks` of it, climbs a stage; elsewhere or later it starts over.
+    pub ladder_spot_m: f32,
+    /// See `ladder_spot_m`.
+    pub ladder_window_ticks: u32,
+    /// Stage 1 at a breach: ticks of melee swings forward.
+    pub melee_ticks: u32,
+    /// Stage 3: the runtime block's radius (metres; its near edge at the agent, so it covers the way ahead), and how
+    /// long it lasts (ticks) [E].
+    pub block_radius_m: f32,
+    pub block_ticks: u32,
 }
 
 impl Default for LegTuning {
@@ -166,6 +182,11 @@ impl Default for LegTuning {
             rider_wait_ticks: 1350,
             check_every: 15,
             tick_hz: 30,
+            ladder_spot_m: 2.0,
+            ladder_window_ticks: 450,
+            melee_ticks: 20,
+            block_radius_m: 2.0,
+            block_ticks: 900,
         }
     }
 }
@@ -195,6 +216,15 @@ pub struct LegExecutor {
     unstick_dir: Vec3,
     /// Alternates the side of successive side-steps.
     unstick_left: bool,
+    /// The stuck ladder (ROADMAP 11.2): the last stage taken, and where and when.
+    stuck_stage: u8,
+    stuck_spot: Option<(Vec3, Tick)>,
+    /// Swinging melee forward until this tick (stage 1).
+    melee_until: Tick,
+    /// A runtime block for the decision layer to add (stage 3): centre and radius.
+    block_request: Option<(Vec3, f32)>,
+    /// Replan on the next tick (stage 3: once the block is in the overlay).
+    replan_next: bool,
     /// A failed plan's goal is not planned again before this tick.
     retry_at: Tick,
     /// Plans use no vehicle before this tick (a mount timed out).
@@ -267,6 +297,11 @@ impl LegExecutor {
             unstick_until: Tick(0),
             unstick_dir: Vec3::ZERO,
             unstick_left: false,
+            stuck_stage: 0,
+            stuck_spot: None,
+            melee_until: Tick(0),
+            block_request: None,
+            replan_next: false,
             retry_at: Tick(0),
             foot_only_until: Tick(0),
             vehicle_hint: None,
@@ -378,6 +413,79 @@ impl LegExecutor {
             };
         }
         NavStart::Foot(a.pos)
+    }
+
+    /// The staged stuck recovery (ROADMAP 11.2), on a stuck replan on foot: (1) at a breach (the way crosses a
+    /// destructible part's opening), melee forward; (2) side-step across the way with a jump, alternating sides;
+    /// (3) stuck again at the same spot: ask for a runtime block over the spot ahead (`take_block_request`) and
+    /// replan around it once the block is in the overlay. A stuck replan elsewhere, or after
+    /// `ladder_window_ticks`, starts again at the first stage that applies.
+    fn climb_stuck_ladder(&mut self, a: &LegAgent, now: Tick) {
+        let t = self.tuning;
+        let same_spot = self.stuck_spot.is_some_and(|(p, at)| {
+            plan_dist(p, a.pos) <= t.ladder_spot_m
+                && now.0 <= at.0 + u64::from(t.ladder_window_ticks)
+        });
+        let at_breach = self.at_breach(a);
+        let mut stage = if same_spot { self.stuck_stage + 1 } else { 1 };
+        if stage == 1 && !at_breach {
+            stage = 2;
+        }
+        self.stuck_spot = Some((a.pos, now));
+        self.stuck_stage = stage.min(3);
+        let d = self.last_dir;
+        match self.stuck_stage {
+            1 => {
+                self.stats.stuck_melee += 1;
+                self.melee_until = Tick(now.0 + u64::from(t.melee_ticks));
+            }
+            2 => {
+                self.stats.stuck_sidesteps += 1;
+                self.unstick_left = !self.unstick_left;
+                let side = if self.unstick_left {
+                    Vec3::new(-d.y, d.x, 0.0)
+                } else {
+                    Vec3::new(d.y, -d.x, 0.0)
+                };
+                self.unstick_dir = (side - d.scale(0.5)).normalize_or_zero();
+                self.unstick_until = Tick(now.0 + u64::from(t.unstick_ticks));
+            }
+            _ => {
+                self.stats.stuck_blocks += 1;
+                // The circle's near edge at the agent: the way ahead is priced, the way back is not.
+                let ahead = a.pos
+                    + Vec3::new(d.x, d.y, 0.0)
+                        .normalize_or_zero()
+                        .scale(t.block_radius_m);
+                self.block_request = Some((ahead, t.block_radius_m));
+                self.replan_next = true;
+                // The ladder starts over at the new route.
+                self.stuck_spot = None;
+                self.stuck_stage = 0;
+            }
+        }
+    }
+
+    /// Whether the agent's way crosses a breach here: the current or the next stretch of a foot leg starts at a
+    /// `Breach` waypoint within 3 m.
+    fn at_breach(&self, a: &LegAgent) -> bool {
+        let Some(leg) = self.current_leg() else {
+            return false;
+        };
+        if leg.mode != LegMode::Foot {
+            return false;
+        }
+        let lo = self.wp.saturating_sub(1);
+        let hi = (self.wp + 1).min(leg.points.len());
+        leg.points[lo..hi].iter().any(|w| {
+            matches!(w.action, WaypointAction::Breach { .. }) && plan_dist(w.pos, a.pos) <= 3.0
+        })
+    }
+
+    /// The runtime block the stuck ladder asks for (stage 3), once: centre and radius (ROADMAP 11.1 / 11.2). The
+    /// decision layer adds it to its planning overlay for `tuning.block_ticks`.
+    pub fn take_block_request(&mut self) -> Option<(Vec3, f32)> {
+        self.block_request.take()
     }
 
     fn replan(
@@ -585,22 +693,17 @@ impl LegExecutor {
         {
             want = true;
             self.stats.replans_stuck += 1;
-            // Blocked by something the plan does not know (a parked vehicle, a prop): step aside, alternating
-            // sides, before following the new plan.
+            // Blocked by something the plan does not know (a parked vehicle, a prop, a fence): the staged ladder.
             if self.current_leg().is_some_and(|l| l.mode == LegMode::Foot)
                 && self.last_dir.length_sq() > 1e-6
             {
-                self.unstick_left = !self.unstick_left;
-                let d = self.last_dir;
-                let side = if self.unstick_left {
-                    Vec3::new(-d.y, d.x, 0.0)
-                } else {
-                    Vec3::new(d.y, -d.x, 0.0)
-                };
-                self.unstick_dir = (side - d.scale(0.5)).normalize_or_zero();
-                self.unstick_until = Tick(now.0 + u64::from(self.tuning.unstick_ticks));
+                self.climb_stuck_ladder(a, now);
             }
         }
+        if !want && self.replan_next && self.plan.is_some() {
+            want = true;
+        }
+        self.replan_next = false;
         if !want
             && matches!(self.phase, LegPhase::Boarding | LegPhase::Dismounting)
             && now.0 >= self.phase_since.0 + u64::from(self.seat_timeout())
@@ -856,6 +959,14 @@ impl LegExecutor {
         let n = leg.points.len();
         if n == 0 {
             self.finish_leg(nav, a, leg, now, out);
+            return;
+        }
+        if leg.mode == LegMode::Foot && now.0 < self.melee_until.0 {
+            // Stage 1 of the stuck ladder: swing at the barrier ahead, facing it, a swing every 10 ticks.
+            out.locomotion.move_dir = self.last_dir;
+            out.locomotion.desired_speed = 0.5;
+            out.engagement.melee = (self.melee_until.0 - now.0).is_multiple_of(10);
+            self.best_at = now;
             return;
         }
         if leg.mode == LegMode::Foot && now.0 < self.unstick_until.0 {
@@ -1434,6 +1545,154 @@ mod tests {
         }
         assert!(ex.stats.replans_stuck >= 1, "{:?}", ex.stats);
         assert!(sidestep && jumped, "side-step {sidestep}, jump {jumped}");
+    }
+
+    use nemesis_nav::LegWaypoint;
+    use nemesis_proto::LocomotionDomain;
+
+    /// One foot leg from the start to (10, 0) through a breach at (5, 0) (ROADMAP 11.2).
+    #[derive(Debug, Default)]
+    struct BreachWorld {
+        plans: u32,
+    }
+
+    impl NavWorld for BreachWorld {
+        fn is_traversable(&self, _p: Vec3, _d: LocomotionDomain) -> bool {
+            true
+        }
+        fn find_path(
+            &self,
+            _s: Vec3,
+            _g: Vec3,
+            _d: LocomotionDomain,
+            _c: &dyn CostOverlay,
+        ) -> Option<nemesis_nav::NavPath> {
+            None
+        }
+        fn plan(
+            &mut self,
+            req: &NavPlanRequest,
+            _cost: &dyn CostOverlay,
+        ) -> Result<NavPlan, PlanError> {
+            self.plans += 1;
+            let NavStart::Foot(start) = req.start else {
+                return Err(PlanError::Unsupported);
+            };
+            let mut breach = LegWaypoint::at(Vec3::new(5.0, 0.0, 0.0));
+            breach.action = WaypointAction::Breach { part: 7 };
+            Ok(NavPlan {
+                id: nemesis_nav::PlanId(self.plans),
+                legs: vec![NavLeg {
+                    mode: LegMode::Foot,
+                    vehicle: None,
+                    seat: None,
+                    role: None,
+                    start,
+                    end: req.goal,
+                    points: vec![LegWaypoint::at(start), breach, LegWaypoint::at(req.goal)],
+                    refined: true,
+                    enter: LegTransition::None,
+                    exit: LegTransition::None,
+                    t_start_s: 0.0,
+                    eta_s: 0.0,
+                    danger: 0.0,
+                    end_yaw: None,
+                }],
+                eta_s: 0.0,
+                cost: 0.0,
+                danger: 0.0,
+                made_at: req.now,
+            })
+        }
+    }
+
+    #[test]
+    fn the_stuck_ladder_melees_at_a_breach_then_side_steps_then_blocks() {
+        // A barrier the plan routes through (a breach not yet open) stops the agent at x = 4.5: stage 1 swings at
+        // it, stage 2 side-steps with a jump, stage 3 asks for a runtime block ahead and replans (ROADMAP 11.2).
+        let mut nav = BreachWorld::default();
+        let mut ex = LegExecutor::default();
+        let mut a = LegAgent {
+            agent: AgentId::new(0, 0),
+            entity: EntityId::new(0, 0),
+            faction: FactionId(1),
+            pos: Vec3::new(0.0, 0.0, 0.0),
+            vel: Vec3::ZERO,
+            yaw: 0.0,
+            in_vehicle: false,
+            profile: NavAgentProfile::default(),
+        };
+        let goal = Vec3::new(10.0, 0.0, 0.0);
+        let (mut melee_at, mut side_at, mut block) = (None, None, None);
+        for t in 1..600u64 {
+            let mut out = AgentIntents::default();
+            let _ = ex.tick(&mut nav, &a, Some(goal), Tick(t), &NoOverlay, &mut out);
+            if out.engagement.melee && melee_at.is_none() {
+                melee_at = Some(t);
+            }
+            if out.locomotion.move_dir.y.abs() > 0.5 && side_at.is_none() {
+                side_at = Some(t);
+            }
+            if let Some(b) = ex.take_block_request() {
+                block.get_or_insert((t, b));
+            }
+            let step = out
+                .locomotion
+                .move_dir
+                .normalize_or_zero()
+                .scale(out.locomotion.desired_speed / 30.0);
+            a.pos = a.pos + step;
+            a.pos.x = a.pos.x.min(4.5);
+            a.pos.y = a.pos.y.clamp(-0.5, 0.5);
+        }
+        let (Some(m), Some(sd), Some((tb, (centre, r)))) = (melee_at, side_at, block) else {
+            panic!(
+                "ladder incomplete: melee {melee_at:?} side {side_at:?} block {block:?} {:?}",
+                ex.stats
+            );
+        };
+        assert!(
+            m < sd && sd < tb,
+            "order: melee {m}, side-step {sd}, block {tb}"
+        );
+        assert!(
+            ex.stats.stuck_melee >= 1
+                && ex.stats.stuck_sidesteps >= 1
+                && ex.stats.stuck_blocks >= 1
+        );
+        assert!(
+            (centre.x - 6.5).abs() < 0.6 && r >= 1.0,
+            "block at {centre:?} r {r}"
+        );
+        // The block's replan follows on the next tick.
+        assert!(ex.stats.plans >= 4, "{:?}", ex.stats);
+    }
+
+    #[test]
+    fn a_stuck_spot_elsewhere_starts_the_ladder_over() {
+        let mut ex = LegExecutor::default();
+        let a = |x: f32| LegAgent {
+            agent: AgentId::new(0, 0),
+            entity: EntityId::new(0, 0),
+            faction: FactionId(1),
+            pos: Vec3::new(x, 0.0, 0.0),
+            vel: Vec3::ZERO,
+            yaw: 0.0,
+            in_vehicle: false,
+            profile: NavAgentProfile::default(),
+        };
+        ex.last_dir = Vec3::new(1.0, 0.0, 0.0);
+        ex.climb_stuck_ladder(&a(0.0), Tick(100));
+        assert_eq!(ex.stuck_stage, 2, "no breach: straight to the side-step");
+        ex.climb_stuck_ladder(&a(0.5), Tick(200));
+        assert_eq!(ex.stuck_stage, 0, "stage 3 ran and reset");
+        assert!(ex.take_block_request().is_some());
+        ex.climb_stuck_ladder(&a(0.5), Tick(300));
+        ex.climb_stuck_ladder(&a(30.0), Tick(320));
+        assert_eq!(ex.stuck_stage, 2, "a new spot starts over");
+        ex.climb_stuck_ladder(&a(30.0), Tick(320 + 451));
+        assert_eq!(ex.stuck_stage, 2, "too late: starts over");
+        assert!(ex.take_block_request().is_none());
     }
 
     /// Plans through a jeep at (5, 0) when vehicles are allowed, else on foot; never seats anyone.

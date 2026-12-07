@@ -100,6 +100,9 @@ impl ActionFlags {
     pub const FIRE_COUNTERMEASURE: Self = Self(1 << 16);
     /// Hold an aeroplane's landing gear up (round BOT-15).
     pub const GEAR_UP: Self = Self(1 << 17);
+    /// A melee swing (ROADMAP 11.2, round BOT-44): breaches a low or destructible barrier the agent is stuck on, on
+    /// hosts whose melee breaks one.
+    pub const MELEE: Self = Self(1 << 18);
 
     #[inline]
     pub const fn contains(self, other: Self) -> bool {
