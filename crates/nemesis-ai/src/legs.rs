@@ -482,6 +482,12 @@ impl LegExecutor {
         })
     }
 
+    /// The stuck ladder is acting now (a melee swing or a side-step; round BOT-22): its moves are not smoothed.
+    #[must_use]
+    pub fn recovering(&self, now: Tick) -> bool {
+        now.0 < self.melee_until.0 || now.0 < self.unstick_until.0
+    }
+
     /// The runtime block the stuck ladder asks for (stage 3), once: centre and radius (ROADMAP 11.1 / 11.2). The
     /// decision layer adds it to its planning overlay for `tuning.block_ticks`.
     pub fn take_block_request(&mut self) -> Option<(Vec3, f32)> {

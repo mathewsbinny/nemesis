@@ -41,8 +41,11 @@ use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory
 use crate::legs::{LegAgent, LegExecutor, LegPhase, LegStats};
 use crate::mode_profile::{ModeProfile, mode_profile};
 use crate::motor::{
-    AgentPerformanceProfile, Aimer, BODY_AIM_HEIGHT_M, EYE_HEIGHT_M, SkillProfile, SkillTier,
-    WeaponReading, WeaponTracker, posture_index,
+    AgentPerformanceProfile, AimInput, AimStats, Aimer, BODY_AIM_HEIGHT_M, EYE_HEIGHT_M,
+    SkillProfile, SkillTier, WeaponReading, WeaponTracker, burst_for_range, posture_index,
+};
+use crate::moves::{
+    FightView, MovePosture, MoveStats, MoveStyle, MoveTuning, wanted_posture, wants_sprint,
 };
 use crate::objective_use::{UseBoard, UsePoint, UseSeeker, UseStep};
 use crate::overwatch::{Overwatch, OverwatchTuning, OverwatchView};
@@ -186,15 +189,20 @@ struct PerAgentState {
     overwatch: Overwatch,
     /// Dynamic cover (round BOT-44).
     cover: CoverState,
+    /// Moving like a player (round BOT-22).
+    moves: MoveStyle,
 }
 
 impl PerAgentState {
-    fn new(objective: Option<Vec3>, profile: SkillProfile) -> Self {
+    fn new(objective: Option<Vec3>, profile: SkillProfile, seed: u64) -> Self {
+        let mut moves = MoveStyle::default();
+        moves.ensure_seed(seed);
         Self {
             belief: BeliefState::new(),
             arbitrator: UtilityArbitrator::new(0.12),
             follower: PathFollower::new(0.8, 15),
-            aimer: Aimer::new(profile.clamped_human_fair()),
+            // Each bot aims in its own way inside its skill's band (round BOT-20).
+            aimer: Aimer::with_seed(profile.clamped_human_fair(), seed),
             weapon: WeaponTracker::default(),
             active_goal: None,
             objective,
@@ -206,6 +214,7 @@ impl PerAgentState {
             last_threat_seen: None,
             overwatch: Overwatch::default(),
             cover: CoverState::default(),
+            moves,
         }
     }
 }
@@ -296,6 +305,8 @@ pub struct TacticalAgentManager {
     cover_events: Vec<AgentCoverEvent>,
     /// Runtime blocks over stuck spots (ROADMAP 11.1 / 11.2, round BOT-44), priced into every plan.
     area_blocks: AreaBlocks,
+    /// Moving like a player (round BOT-22).
+    move_tuning: MoveTuning,
     /// The host's game squads, leaders, squad orders and request boards (`crate::game_squad`).
     game_squads: GameSquads,
     /// Squad actions for the host (`take_squad_actions`).
@@ -406,6 +417,7 @@ impl TacticalAgentManager {
             cover_bias: BTreeMap::new(),
             cover_events: Vec::new(),
             area_blocks: AreaBlocks::new(),
+            move_tuning: MoveTuning::default(),
             game_squads: GameSquads::new(GameSquadConfig::default()),
             squad_actions: Vec::new(),
             agent_positions: BTreeMap::new(),
@@ -959,6 +971,29 @@ impl TacticalAgentManager {
     /// Lifts the blocks centred within `radius` of `pos`; returns how many.
     pub fn unblock_area(&mut self, pos: Vec3, radius: f32) -> usize {
         self.area_blocks.unblock_area(pos, radius)
+    }
+
+    /// Movement tunings (round BOT-22), e.g. `allow_prone` for a game with a prone stance.
+    pub fn set_move_tuning(&mut self, tuning: MoveTuning) {
+        self.move_tuning = tuning;
+    }
+
+    /// The movement tunings.
+    #[must_use]
+    pub const fn move_tuning(&self) -> MoveTuning {
+        self.move_tuning
+    }
+
+    /// An agent's aim counters (round BOT-20; telemetry).
+    #[must_use]
+    pub fn aim_stats(&self, agent: AgentId) -> Option<AimStats> {
+        self.agents.get(&agent).map(|s| s.aimer.stats())
+    }
+
+    /// An agent's movement counters (round BOT-22; telemetry).
+    #[must_use]
+    pub fn move_stats(&self, agent: AgentId) -> Option<MoveStats> {
+        self.agents.get(&agent).map(|s| s.moves.stats)
     }
 
     /// Assigns a kit/support role (`Rifleman`, `Medic`, `Engineer`, `Support`, `AntiArmor`).
@@ -1900,10 +1935,13 @@ impl AgentController for TacticalAgentManager {
         );
         // The mode's behaviour band and information rules for this bot's team (round BOT-34).
         let mode_band = self.mode_profile(my_faction);
-        let st = self
-            .agents
-            .entry(agent.agent_id)
-            .or_insert_with(|| PerAgentState::new(default_obj, skill_profile));
+        let st = self.agents.entry(agent.agent_id).or_insert_with(|| {
+            PerAgentState::new(
+                default_obj,
+                skill_profile,
+                u64::from(agent.agent_id.index()).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x20,
+            )
+        });
 
         // Tick weapon cooldown, reload timer, and suppression decay; then the game's own magazine (round BOT-40).
         st.weapon.tick_decay();
@@ -1919,6 +1957,8 @@ impl AgentController for TacticalAgentManager {
                     if victim == agent.entity_id =>
                 {
                     st.weapon.add_suppression(0.45);
+                    // Being hit throws the aim off (round BOT-20).
+                    st.aimer.flinch(world.tick, world.dt_seconds, rng);
                 }
                 nemesis_proto::WorldEvent::SoundEmitted {
                     source,
@@ -2390,17 +2430,24 @@ impl AgentController for TacticalAgentManager {
             );
             let aim_point =
                 threat.last_known_pos + Vec3::new(0.0, 0.0, BODY_AIM_HEIGHT_M[target_posture]);
-            let (aim_dir, ready_to_fire) = st.aimer.track_target(
-                threat.entity_id,
-                eye,
-                aim_point,
-                lead_vel,
-                world.tick,
-                world.dt_seconds,
-                st.weapon.suppression,
+            // Human-like aim (round BOT-20): the shot clock runs only while the threat is engageable (live sight at
+            // full awareness, BOT-17), so a noticed contact can be turned to but its reaction starts at recognition.
+            let aimed = st.aimer.aim(
+                &AimInput {
+                    target: threat.entity_id,
+                    eye,
+                    target_pos: aim_point,
+                    target_vel: lead_vel,
+                    engageable: threat.engageable(),
+                    tick: world.tick,
+                    dt_seconds: world.dt_seconds,
+                    suppression: st.weapon.suppression,
+                },
                 rng,
             );
+            let (aim_dir, ready_to_fire) = (aimed.dir, aimed.ready);
             intents.aim.aim_dir = aim_dir;
+            st.weapon.burst_length = burst_for_range(my_pos.distance(threat.last_known_pos));
 
             // Past close range a player aims down the sights before firing (round BOT-40): hip fire at 40 - 80 m
             // scatters wider than any target. The sights take a moment to come up.
@@ -2433,6 +2480,7 @@ impl AgentController for TacticalAgentManager {
                 && st.weapon.try_fire()
             {
                 intents.engagement.fire_primary = true;
+                st.aimer.note_shot(st.weapon.recoil_kick_rad);
             }
         } else {
             st.zoom_since = None;
@@ -3058,6 +3106,92 @@ impl AgentController for TacticalAgentManager {
             };
             let _ = move_task.tick(&mut ctx);
         }
+        // Moving like a player (round BOT-22), on foot: strafes and stops in a fight, backing off when hurt, sprints,
+        // and postures held long enough not to bob. Nothing here reads more than the bot's own contact.
+        let mt = self.move_tuning;
+        let now_s = world.tick.0 as f32 * world.dt_seconds;
+        let on_foot_free = domain == LocomotionDomain::Foot
+            && !in_vehicle
+            && !nav_hold
+            && !st.legs.recovering(world.tick);
+        let foot_free = on_foot_free && support_goal.is_none() && use_step.is_none();
+        let visible_threat = primary.filter(|p| p.currently_visible);
+        let mut fight_moving = false;
+        if foot_free && chosen_intent == TacticalIntent::EngageThreat && cover_order.is_none() {
+            if let Some(p) = visible_threat {
+                let path_dir = if intents.locomotion.desired_speed > 0.1 {
+                    intents.locomotion.move_dir
+                } else {
+                    Vec3::ZERO
+                };
+                let nw = self.nav_world.as_deref();
+                let walkable = |q: Vec3| match nw {
+                    Some(w) => w.is_traversable(q, LocomotionDomain::Foot),
+                    None => nav.is_traversable(q, LocomotionDomain::Foot),
+                };
+                let view = FightView {
+                    pos: my_pos,
+                    threat: p.last_known_pos,
+                    path_dir,
+                    now_s,
+                    health: health_ratio,
+                };
+                if let Some((dir, speed)) = st.moves.fight(&view, &mt, &walkable) {
+                    intents.locomotion.move_dir = dir;
+                    intents.locomotion.desired_speed = speed;
+                    fight_moving = true;
+                }
+            }
+        } else {
+            st.moves.end_fight();
+        }
+        if foot_free {
+            let flat_to = |g: Vec3| Vec3::new(g.x - my_pos.x, g.y - my_pos.y, 0.0).length();
+            let to_cover = cover_order.and_then(|o| o.goal).map(flat_to);
+            let walk_left = if fight_moving || intents.locomotion.desired_speed < 3.0 {
+                None
+            } else {
+                target_goal.map(flat_to)
+            };
+            let moving = intents.locomotion.desired_speed > 0.1
+                && intents.locomotion.move_dir.length_sq() > 1e-6;
+            let sprint = moving
+                && wants_sprint(
+                    &mt,
+                    to_cover,
+                    walk_left,
+                    visible_threat.is_some(),
+                    health_ratio,
+                    reloading_or_empty,
+                    intents.engagement.fire_primary,
+                    intents.engagement.zoom,
+                );
+            // The cover state machine and the route's own posture (a hold, a suppress order) are followed at once;
+            // otherwise the bot picks its posture from the fight.
+            let forced = cover_order.is_some();
+            let wanted = if forced || intents.locomotion.crouch {
+                if intents.locomotion.crouch {
+                    MovePosture::Crouch
+                } else {
+                    MovePosture::Stand
+                }
+            } else {
+                wanted_posture(
+                    &mt,
+                    moving,
+                    visible_threat.map(|p| my_pos.distance(p.last_known_pos)),
+                    st.weapon.suppression,
+                )
+            };
+            let posture = st.moves.posture(wanted, forced, now_s, &mt);
+            intents.locomotion.crouch = posture == MovePosture::Crouch;
+            intents.locomotion.prone = posture == MovePosture::Prone;
+            intents.locomotion.sprint = sprint && posture == MovePosture::Stand;
+            if intents.locomotion.sprint {
+                st.moves.note_sprint();
+            }
+        }
+
         // With a NavWorld, local separation and learned stuck escapes apply only while walking a foot leg.
         let nav_walking = self.nav_world.is_none()
             || (!in_vehicle
@@ -3117,12 +3251,14 @@ impl AgentController for TacticalAgentManager {
 
         // Layer 2 (Stuck Spots & Escapes): if near a known stuck spot or currently stuck,
         // apply learned escape vector + jump hint.
+        let mut escaping = false;
         if nav_walking
             && let Some(mem) = self.tactical_memories.get(&my_faction)
             && let Some(esc) = mem.query_stuck_escape(my_pos, 1.5)
         {
             intents.locomotion.move_dir = esc.escape_dir;
             intents.locomotion.desired_speed = 4.5;
+            escaping = true;
             if esc.jump_required {
                 intents.locomotion.jump = true;
             }
@@ -3138,6 +3274,21 @@ impl AgentController for TacticalAgentManager {
                 intents.aim.aim_dir = st.aimer.look_toward(toward, world.dt_seconds);
             }
             intents.engagement.interact = true;
+        }
+
+        // The move direction turns like a stick (round BOT-22): no snaps on foot. Stuck escapes, jumps, climbs and
+        // objective use keep their exact direction.
+        if on_foot_free
+            && !escaping
+            && !intents.locomotion.jump
+            && intents.locomotion.move_dir.z.abs() < 0.3
+            && !matches!(use_step, Some(UseStep::Use { .. }))
+        {
+            intents.locomotion.move_dir =
+                st.moves
+                    .smooth(intents.locomotion.move_dir, world.dt_seconds, &mt);
+        } else {
+            st.moves.reset_heading();
         }
 
         // Populate high-level semantic intent & target for hosts driving native order systems

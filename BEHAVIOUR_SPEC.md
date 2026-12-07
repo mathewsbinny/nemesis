@@ -142,20 +142,36 @@ human in that seat.
   - tests: `nemesis-sim` phase18.
   - a reading the host stops giving (a seat without a gun of its own) is dropped and the bot's own count takes
     over again, loaded (round BOT-45b; §12).
-- **Planned — human-like aim:**
-  - a reaction delay drawn from the bot's skill;
-  - a flick that overshoots and settles;
-  - tracking error that grows with the target's angular speed;
-  - a turn-rate limit;
-  - imperfect recoil compensation from the weapon's own data;
-  - burst length by range;
-  - leading with error;
-  - body-first aim, with headshots by skill;
-  - flinching when hit.
-- **Planned — attack tokens and first-shot fairness.** Only a few agents fully commit to shooting one target at a
-  time; the rest reposition, suppress or flank. First shots at an unaware target tend to miss and give away the
-  shooter's direction. This applies between bots as well, so matches stay even. Acceptance: a human's time-to-death
-  stays within the range seen in human-versus-human play.
+- **Built — human-like aim (round BOT-20; ROADMAP 11.5; `motor.rs` `Aimer`, `AimTraits`).** Every number is
+  Nemesis tuning, not DICE data:
+  - **per bot, per difficulty.** Each bot draws its traits from its seed inside its skill's band (about +-20-25 %):
+    reaction, flick error, settle time, tracking lag, recoil compensation, lead error and sway. `AimTraits::clamped`
+    holds every trait to the human caps whatever the skill, match form or momentum, so adaptive difficulty moves a
+    bot only inside them: reaction at least 6 ticks (200 ms), settle at least 0.18 s, tracking lag at least 0.08 s,
+    flick error at least 6 % of the turn, recoil compensation at most 85 %, lead error at least 10 %, sway at least
+    0.014 rad, turn rate at most 6.5 rad/s in yaw and in pitch;
+  - **reaction, tied to awareness (§3.1).** The aim does not move until the reaction after the contact is first
+    noticed (+-2 ticks per acquisition); the first shot waits the reaction again after the contact becomes
+    engageable (awareness 1.0), plus the concealment settle. A contact out of engagement for more than 15 ticks
+    needs a new reaction;
+  - **flick and settle.** The first turn misses by a share of its angle (overshooting about two times in three) and
+    the error decays exponentially; the sway is a slow random walk (0.35 s), never zero, wider under suppression and
+    concealment;
+  - **tracking lag.** The aim follows the target's angle with a first-order lag, so error grows with the target's
+    angular speed; the lead uses a per-acquisition lead factor with error;
+  - **recoil.** The tracker's kick per round (0.012 rad until a host reads the weapon's own) is taken out only by the
+    bot's compensation share; the rest climbs the aim and recovers over 0.3 s. Bursts by range: 6 rounds within
+    15 m, 4 within 40 m, 2 beyond;
+  - **flinch.** Being hit throws the aim 0.036-0.06 rad and it settles as after a flick;
+  - **first-shot fairness.** An engagement's opening shots sway 1.8 times wider, fading over 0.5 s, so first shots
+    tend to miss (this applies between bots too);
+  - body-first aim (round BOT-40); headshots by skill are not built;
+  - tests: `motor.rs` unit tests (traits and caps over every skill and form, reaction from full awareness, flick
+    settles but never to zero, lag on a strafing target, the turn cap every tick, recoil, opening shots, flinch) and
+    `nemesis-sim` phase23.
+- **Planned — attack tokens.** Only a few agents fully commit to shooting one target at a time; the rest
+  reposition, suppress or flank; a missed first shot gives away the shooter's direction. Acceptance: a human's
+  time-to-death stays within the range seen in human-versus-human play.
 - **Planned — use of destruction:** fire through penetrable cover by material, remove cover hiding a known enemy,
   bring down structures holding an objective, breach walls to open routes, leave structures about to collapse. The
   host supplies destruction state.
@@ -177,12 +193,25 @@ human in that seat.
 - **Built (BOT-44) — area costs and stuck ladder (ROADMAP 11.1 / 11.2):** fences 4x, steep slopes 3x, water 10x
   (foot); paths across a fence carry `breach_required`; timed `block_area` / `unblock_area`. A stuck agent at a
   breach swings melee (`ActionFlags::MELEE`), then side-steps and jumps, then blocks the area ahead and replans.
-- **Planned — move like a player:**
-  - strafing in fights;
-  - stance driven by a suppression meter (crouch or prone under fire);
-  - sprinting from cover to cover;
-  - backing off when hurt;
-  - route variety (per-bot cost noise, flank lanes, learned danger) instead of one shortest path.
+- **Built — moving like a player (round BOT-22; `moves.rs` `MoveStyle`; Nemesis tuning, not DICE data):**
+  - **strafing in fights.** On foot with a visible threat within 45 m (`EngageThreat`, not in cover, not at a perch
+    or an objective use), the bot alternates strafe legs and stops of 0.5-1.6 s; its share of strafing (0.4-0.8) is
+    its own. It changes side seven times in ten, steps only onto walkable ground (`NavWorld::is_traversable` 1.5 m
+    aside), and beyond 15 m a strafe leg also closes in along its route;
+  - **backing off when hurt.** Below 35 % health with a threat in sight and no cover taken, it backs away, stepping
+    aside;
+  - **stance.** Standing still, it crouches when shooting at 20 m or more or under suppression of 0.45 or more; prone
+    under 0.75 only where the host's game has a prone stance (`MoveTuning::allow_prone`; BFBC2, BFBC1 and BF1943 do
+    not). A posture it chose itself is held at least 0.6 s; the cover state machine (BOT-44) and holds still set it
+    at once;
+  - **sprinting.** To a cover spot 5 m or more away, and on a walk of 15 m or more with nothing in sight; never below
+    30 % health, reloading, firing or aiming down the sights;
+  - **no robotic snapping.** The move direction turns at most 9 rad/s on foot (a stick, not a snap); stuck escapes,
+    jumps, climbs and objective use keep their exact direction;
+  - **cover** is BOT-44's (above), now with the sprint to the spot;
+  - tests: `moves.rs` unit tests and `nemesis-sim` phase23 (strafes both ways and stops to shoot, no move or aim snap,
+    a far fight crouches without bobbing, a long walk is sprinted and a contact ends it, replays).
+- **Planned:** route variety (per-bot cost noise, flank lanes, learned danger) beyond the overlay's jitter.
 
 ---
 

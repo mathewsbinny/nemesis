@@ -190,10 +190,10 @@
 - [x] Add headless anti-wallhack regression tests verifying bots never fire at occluded, sound-only, callout-only, or memory-only contacts.
 
 ### 11.5 Turn-Swing Aim Error, Tracking Lag & Performance Profiles (`nemesis-ai`)
-- [ ] Upgrade `Aimer` with turn-swing error (`aim_swing` proportional to angular turn required on target acquisition), exponential settling (`aim_settle`) down to a hard non-zero `aim_floor`, hard `turn_rate` cap, and moving-target `track_lag` so bots cannot snap-180 or laser-track strafing players.
+- [x] Upgrade `Aimer` with turn-swing error (`aim_swing` proportional to angular turn required on target acquisition), exponential settling (`aim_settle`) down to a hard non-zero `aim_floor`, hard `turn_rate` cap, and moving-target `track_lag` so bots cannot snap-180 or laser-track strafing players. *(BOT-20: `AimTraits` swing / settle / sway floor / track lag, per bot; plus recoil, flinch, opening-shot sway.)*
 - [ ] Replace/extend discrete `SkillTier` with continuous `AgentPerformanceProfile` (`base_skill`, `combat_readiness`, deterministic bell-curve per-match `match_form`, bounded in-match momentum).
-- [ ] Enforce hard human-fairness ceilings (`effective_skill <= 0.92`, minimum reaction delay floor `>= 180 ms`, minimum angular sway floor) even at peak skill + peak match form.
-- [ ] Add unit & headless tests verifying turn-swing error, tracking lag, and all anti-aimbot floors at max skill + max form.
+- [x] Enforce hard human-fairness ceilings (`effective_skill <= 0.92`, minimum reaction delay floor `>= 180 ms`, minimum angular sway floor) even at peak skill + peak match form. *(BOT-20: reaction floor 200 ms, `AimTraits::clamped`.)*
+- [x] Add unit & headless tests verifying turn-swing error, tracking lag, and all anti-aimbot floors at max skill + max form. *(BOT-20: `motor.rs` tests, `nemesis-sim` phase23.)*
 
 ### 11.6 Host-Adapter Virtual Player Readiness (`nemesis-proto` / Downstream Host Guides)
 - [ ] Document and validate the **Virtual Player (`is_ai = false`)** integration contract in [INTEGRATION.md](INTEGRATION.md) (persistent match-lifetime player slots, native respawn/kit/vehicle/objective ownership, and cross-match persistent roster + `TacticalMemory` lifecycle).

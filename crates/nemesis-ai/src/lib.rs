@@ -20,6 +20,7 @@ pub mod learning;
 pub mod legs;
 pub mod mode_profile;
 pub mod motor;
+pub mod moves;
 pub mod objective_use;
 pub mod overwatch;
 pub mod perception;
@@ -86,10 +87,18 @@ pub use mode_profile::{
     mode_profile, mode_side,
 };
 pub use motor::{
-    AgentPerformanceProfile, Aimer, BODY_AIM_HEIGHT_M, EYE_HEIGHT_M,
-    HUMAN_MAX_TURN_RATE_RAD_PER_SEC, HUMAN_MIN_AIM_SPREAD_RAD, HUMAN_MIN_REACTION_TICKS,
-    MAX_EFFECTIVE_SKILL, MAX_MATCH_FORM_ABS, MAX_MOMENTUM_ABS, MIN_EFFECTIVE_SKILL, SkillProfile,
-    SkillTier, TACTICAL_RELOAD_SHARE, WeaponReading, WeaponTracker, posture_index,
+    AgentPerformanceProfile, AimInput, AimOutput, AimStats, AimTraits, Aimer, BODY_AIM_HEIGHT_M,
+    DEFAULT_RECOIL_KICK_RAD, ENGAGE_GAP_TICKS, EYE_HEIGHT_M, FLINCH_RAD, HUMAN_MAX_RECOIL_COMP,
+    HUMAN_MAX_TURN_RATE_RAD_PER_SEC, HUMAN_MIN_AIM_SPREAD_RAD, HUMAN_MIN_LEAD_ERR,
+    HUMAN_MIN_REACTION_TICKS, HUMAN_MIN_SETTLE_S, HUMAN_MIN_SWING, HUMAN_MIN_TRACK_LAG_S,
+    HUMAN_MIN_WOBBLE_RAD, MAX_EFFECTIVE_SKILL, MAX_MATCH_FORM_ABS, MAX_MOMENTUM_ABS,
+    MIN_EFFECTIVE_SKILL, OPENING_ERROR_MULT, OPENING_FADE_S, SkillProfile, SkillTier,
+    TACTICAL_RELOAD_SHARE, WeaponReading, WeaponTracker, aim_skill, angle_between, burst_for_range,
+    posture_index,
+};
+pub use moves::{
+    FightView, MovePosture, MoveSegment, MoveStats, MoveStyle, MoveTuning, wanted_posture,
+    wants_sprint,
 };
 pub use objective_use::{UseBoard, UseKind, UsePoint, UseSeeker, UseStats, UseStep, UseTuning};
 pub use overwatch::{Overwatch, OverwatchTuning, OverwatchView};
