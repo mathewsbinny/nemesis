@@ -72,10 +72,16 @@ struct Case {
     seated: bool,
     eye: Option<SeatEye>,
     hull_clear_m: f32,
+    target_x: f32,
 }
 
 /// The first tick the seated bot had the enemy 40 m along +x as a visible contact.
 fn seen_at(c: Case, ticks: u64) -> Option<u64> {
+    run(c, ticks).map(|r| r.0)
+}
+
+/// The first tick the bot saw the enemy, and its aim 60 ticks later (or at the end).
+fn run(c: Case, ticks: u64) -> Option<(u64, Vec3)> {
     let bounds = Aabb::new(Vec3::new(-100.0, -100.0, 0.0), Vec3::new(100.0, 100.0, 5.0));
     let mut a = SimArena::new(bounds, 1.0 / 30.0);
     let me = a.spawn_entity(
@@ -94,7 +100,7 @@ fn seen_at(c: Case, ticks: u64) -> Option<u64> {
     let target = a.spawn_entity(
         FactionId(2),
         LocomotionDomain::Foot,
-        Vec3::new(40.0, 0.0, 0.0),
+        Vec3::new(c.target_x, 0.0, 0.0),
         10_000.0,
         false,
     );
@@ -108,18 +114,26 @@ fn seen_at(c: Case, ticks: u64) -> Option<u64> {
     let mut m = TacticalAgentManager::new(bounds, 1.0, 0.5, 1.0, sensor, TelemetryMask::NONE);
     m.set_nav_world(Box::new(BoxWorld { solids: c.solids }));
     m.set_seat_eye(me, c.eye);
+    let (mut seen, mut aim) = (None, Vec3::ZERO);
     for t in 1..=ticks {
         let input = a.build_step_input(Tick(t));
         let o = runtime.step(&input, &mut m);
         a.apply_step_output(&o);
-        if m.belief_for(AgentId::new(0, 0))
-            .and_then(|b| b.contacts().find(|x| x.entity_id == target).copied())
-            .is_some_and(|x| x.currently_visible)
+        if let Some(cmd) = o.commands.iter().find(|c| c.entity_id == me) {
+            aim = cmd.aim_dir;
+        }
+        if seen.is_none()
+            && m.belief_for(AgentId::new(0, 0))
+                .and_then(|b| b.contacts().find(|x| x.entity_id == target).copied())
+                .is_some_and(|x| x.currently_visible)
         {
-            return Some(t);
+            seen = Some(t);
+        }
+        if seen.is_some_and(|s| t >= s + 60) {
+            break;
         }
     }
-    None
+    seen.map(|s| (s, aim))
 }
 
 fn case(solids: Vec<(Vec3, Vec3)>, seated: bool) -> Case {
@@ -128,6 +142,7 @@ fn case(solids: Vec<(Vec3, Vec3)>, seated: bool) -> Case {
         seated,
         eye: None,
         hull_clear_m: SensorConfig::default().detection.hull_clear_m,
+        target_x: 40.0,
     }
 }
 
@@ -180,4 +195,20 @@ fn the_view_cone_turns_with_the_gun() {
         ..case(vec![hull()], true)
     };
     assert_eq!(seen_at(away, 150), None, "seen behind the gun");
+}
+
+#[test]
+fn a_seated_gun_aims_from_itself() {
+    // A gun 6 m up (a tall hull) and an enemy 15 m away: the gun aims down from itself (about -0.3), not along
+    // the line from the hull's feet (about -0.06).
+    let c = Case {
+        eye: Some(SeatEye {
+            eye: Vec3::new(0.0, 0.0, 6.0),
+            yaw_rad: Some(0.0),
+        }),
+        target_x: 15.0,
+        ..case(vec![hull()], true)
+    };
+    let (_, aim) = run(c, 150).expect("seen");
+    assert!(aim.z < -0.2, "aim {aim:?}");
 }

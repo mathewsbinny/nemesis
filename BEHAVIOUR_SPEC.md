@@ -310,7 +310,8 @@ parameters for these systems, not as neural networks.
   seated bot saw a target in 2% of its samples against 15% on foot, because it stared where it last looked. The
   host turns the agent's aim into the seat's turret rotors (battlefield-opfor `turret.rs`).
 - **Built (round BOT-45):** seated sight (3.1): the seat's eye and gun facing from the host, the ray leaving the
-  hull. Before it, BOT-16's MP_005 runs had 0 kills from vehicle seats and seated bots saw a target in 0-2% of
+  hull. A seated agent aims from its seat eye (the gun's pivot): aimed from the hull's feet, a tank's gun 3 m up laid
+  its shells over infantry at 15 m (MP_005 live: aim pitch +0.09 where the gun needed about -0.09). Before it, BOT-16's MP_005 runs had 0 kills from vehicle seats and seated bots saw a target in 0-2% of
   samples.
 - **Planned:** passenger boarding of moving vehicles, vehicle choice, flying and sailing, combined arms (when to
   take, crew and leave each vehicle, escorts, bail-out).

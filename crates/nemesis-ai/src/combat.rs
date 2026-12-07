@@ -1920,7 +1920,16 @@ impl AgentController for TacticalAgentManager {
             } else {
                 0
             };
-            let eye = my_pos + Vec3::new(0.0, 0.0, EYE_HEIGHT_M[posture_of(me_flags)]);
+            // A seated agent aims from its gun (round BOT-45): aimed from its feet, a tank's gun 3 m up laid its
+            // shells over infantry at 15 m (MP_005: aim pitch +0.09 where the gun needed -0.09).
+            let seat_eye = me_flags
+                .contains(EntityStateFlags::IN_VEHICLE)
+                .then(|| self.seat_eyes.get(&agent.entity_id))
+                .flatten();
+            let eye = seat_eye.map_or_else(
+                || my_pos + Vec3::new(0.0, 0.0, EYE_HEIGHT_M[posture_of(me_flags)]),
+                |s| s.eye,
+            );
             let aim_point =
                 threat.last_known_pos + Vec3::new(0.0, 0.0, BODY_AIM_HEIGHT_M[target_posture]);
             let (aim_dir, ready_to_fire) = st.aimer.track_target(
