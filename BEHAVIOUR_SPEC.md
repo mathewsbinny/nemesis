@@ -72,6 +72,14 @@ human in that seat.
   having just hit the observer.
 - A contact unseen for about 1 s is **lost**: the agent keeps a last-known position and may fire suppressively at
   it for up to 3 s.
+- **Seated sight (round BOT-45).** A seated agent looks from its seat: the host's measurement of the seat's gun or
+  camera when it has one (`SeatEye`, `TacticalAgentManager::set_seat_eye`), else 1.8 m over its position (a seat is
+  not a stance). Its view cone turns with the gun, not with the aim it wishes: a turret still traversing has not
+  looked yet. The level's sight data holds the vehicle's own hull, the gun nest it sits in and what it has crushed,
+  so a seated eye often starts inside solid (MP_005: every in-view pair from one parked tank was blocked at 0 m, at
+  any eye height up to 3.5 m). The ray starts where it first leaves that solid, within 4 m
+  (`DetectionConfig::hull_clear_m`); a ray to a seated target or a vehicle ends where it enters that hull. Solid
+  that begins after open space still blocks: no seeing through walls. Soldiers on foot get no clearance.
 - **Planned:** camouflage and lighting (uniform contrast against the background, shadow and light level, motion,
   weaker peripheral vision).
 
@@ -301,6 +309,9 @@ parameters for these systems, not as neural networks.
   (`Aimer::sweep`), as a player in a turret scans; it sees only what passes through its view cone. On MP_005 a
   seated bot saw a target in 2% of its samples against 15% on foot, because it stared where it last looked. The
   host turns the agent's aim into the seat's turret rotors (battlefield-opfor `turret.rs`).
+- **Built (round BOT-45):** seated sight (3.1): the seat's eye and gun facing from the host, the ray leaving the
+  hull. Before it, BOT-16's MP_005 runs had 0 kills from vehicle seats and seated bots saw a target in 0-2% of
+  samples.
 - **Planned:** passenger boarding of moving vehicles, vehicle choice, flying and sailing, combined arms (when to
   take, crew and leave each vehicle, escorts, bail-out).
 

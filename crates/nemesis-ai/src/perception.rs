@@ -120,6 +120,14 @@ pub struct DetectionConfig {
     pub settle_s_per_conc: f32,
     /// A visually lost contact is still suppressed at its last-known position for this long.
     pub lost_suppress_s: f32,
+    /// Eye height of a seated observer over its reported position when the host gives no eye (round BOT-45): a
+    /// seat is not a stance, so a crouch or prone flag on a seated agent does not lower its eye.
+    pub seated_eye_height: f32,
+    /// How far a sight line from (or to) a seat may run inside solid before it counts as blocked, metres (round
+    /// BOT-45). The level's sight data holds the vehicle's own hull, the gun nest it sits in and the bushes and
+    /// fences it has crushed, so a seated eye often starts inside solid: the ray starts where it first leaves that
+    /// solid, within this distance. Solid that starts after open space still blocks (no seeing through walls).
+    pub hull_clear_m: f32,
 }
 
 impl Default for DetectionConfig {
@@ -149,6 +157,8 @@ impl Default for DetectionConfig {
             aim_spread_per_conc: 2.0,
             settle_s_per_conc: 0.6,
             lost_suppress_s: 3.0,
+            seated_eye_height: 1.8,
+            hull_clear_m: 4.0,
         }
     }
 }
@@ -205,6 +215,46 @@ pub struct PerceptionContext<'a> {
     /// has them (round BOT-38): a target it reports hidden from the observer's eye is not seen. `None`, or a world
     /// without sight data: only the spatial proxy's obstacles block sight.
     pub sight: Option<&'a dyn nemesis_nav::NavWorld>,
+    /// Seated observers' eyes as the host measures them (round BOT-45): the seat's gun or camera.
+    pub seat_eyes: Option<&'a BTreeMap<EntityId, SeatEye>>,
+}
+
+/// Where a seated agent looks from (round BOT-45): the host's measurement of the seat's gun or camera, this tick.
+/// The view cone turns with the gun, not with the bot's wished aim: a turret still traversing has not looked yet.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct SeatEye {
+    /// The eye, world position.
+    pub eye: Vec3,
+    /// The view centre's yaw (radians, counter-clockwise from +X); `None`: the agent's facing.
+    pub yaw_rad: Option<f32>,
+}
+
+/// Where a sight line from `from` toward `to` leaves solid (round BOT-45): `from` itself when it starts in the open
+/// (or the navigation world has no sight data), else the first point within `max_m` where a short step along the ray
+/// is open; `None` when the ray is still in solid after `max_m` (a wall, not a hull).
+pub fn leave_solid(
+    nav: &dyn nemesis_nav::NavWorld,
+    from: Vec3,
+    to: Vec3,
+    max_m: f32,
+) -> Option<Vec3> {
+    const STEP_M: f32 = 0.25;
+    const PROBE_M: f32 = 0.3;
+    let d = to - from;
+    let len = d.length();
+    if len <= PROBE_M {
+        return Some(from);
+    }
+    let u = d.scale(1.0 / len);
+    let mut s = 0.0;
+    while s <= max_m.min(len - PROBE_M) {
+        let p = from + u.scale(s);
+        if nav.visible(p, p + u.scale(PROBE_M)) != Some(false) {
+            return Some(p);
+        }
+        s += STEP_M;
+    }
+    None
 }
 
 /// How a contact was most recently sensed.
@@ -301,7 +351,6 @@ impl BeliefState {
             return;
         };
         let my_pos = self_tf.position;
-        let forward = Vec3::new(self_tf.yaw_rad.cos(), self_tf.yaw_rad.sin(), 0.0);
         let det = &sensor.detection;
         let dt = world.dt_seconds.max(1e-4);
         let now = world.tick;
@@ -358,11 +407,25 @@ impl BeliefState {
             .and_then(|c| c.get(&self_entity))
             .and_then(|c| c.stance)
             .unwrap_or_else(|| Stance::of_flags(my_flags));
-        let eye = Vec3::new(
-            my_pos.x,
-            my_pos.y,
-            my_pos.z + det.eye_height[DetectionConfig::stance_index(my_stance)],
-        );
+        // Round BOT-45: a seated observer looks from its seat (the host's gun or camera when it measures one, else
+        // a seated height over its position), along the gun.
+        let seated = my_flags.contains(EntityStateFlags::IN_VEHICLE);
+        let seat_eye = ctx
+            .seat_eyes
+            .filter(|_| seated)
+            .and_then(|m| m.get(&self_entity))
+            .copied();
+        let eye = match seat_eye {
+            Some(s) => s.eye,
+            None if seated => Vec3::new(my_pos.x, my_pos.y, my_pos.z + det.seated_eye_height),
+            None => Vec3::new(
+                my_pos.x,
+                my_pos.y,
+                my_pos.z + det.eye_height[DetectionConfig::stance_index(my_stance)],
+            ),
+        };
+        let view_yaw = seat_eye.and_then(|s| s.yaw_rad).unwrap_or(self_tf.yaw_rad);
+        let forward = Vec3::new(view_yaw.cos(), view_yaw.sin(), 0.0);
 
         // 2. Visual sweep: range + FOV + LOS, then the detection meter.
         let drain = dt / det.lose_s.max(1e-3);
@@ -397,7 +460,15 @@ impl BeliefState {
                 cos_off = flat_dir.dot(forward);
                 geom = cos_off >= sensor.vision_cos_half_fov
                     && world.spatial.has_line_of_sight(my_pos, other_tf.position)
-                    && self.sight_clear(other_id, other_tf.position, flags, eye, ctx, det);
+                    && self.sight_clear(
+                        other_id,
+                        other_tf.position,
+                        flags,
+                        (eye, seated),
+                        world,
+                        ctx,
+                        det,
+                    );
             }
 
             let vel = world
@@ -555,31 +626,67 @@ impl BeliefState {
         }
     }
 
-    /// Whether the navigation world's sight lines (when it has them) let `eye` see the target's upper body.
+    /// Whether the navigation world's sight lines (when it has them) let `eye` see the target's upper body. A seated
+    /// observer's ray starts where it leaves its own hull; a ray to a seated target or a vehicle ends where it enters
+    /// that target's hull (round BOT-45, [`leave_solid`]).
+    #[allow(clippy::too_many_arguments)]
     fn sight_clear(
         &self,
         target: EntityId,
         feet: Vec3,
         flags: EntityStateFlags,
-        eye: Vec3,
+        (eye, seated): (Vec3, bool),
+        world: &WorldView<'_>,
         ctx: &PerceptionContext<'_>,
         det: &DetectionConfig,
     ) -> bool {
         let Some(nav) = ctx.sight else {
             return true;
         };
-        let stance = ctx
-            .cues
-            .and_then(|c| c.get(&target))
-            .and_then(|c| c.stance)
-            .unwrap_or_else(|| Stance::of_flags(flags));
-        // the target's eye height: a human sees a head and shoulders, not the feet
-        let head = Vec3::new(
-            feet.x,
-            feet.y,
-            feet.z + det.eye_height[DetectionConfig::stance_index(stance)],
-        );
-        nav.visible(eye, head) != Some(false)
+        let target_in_hull = flags.contains(EntityStateFlags::IN_VEHICLE)
+            || world
+                .components
+                .domains
+                .get(target)
+                .is_some_and(|d| *d != LocomotionDomain::Foot);
+        let head = if target_in_hull {
+            Vec3::new(feet.x, feet.y, feet.z + det.seated_eye_height)
+        } else {
+            let stance = ctx
+                .cues
+                .and_then(|c| c.get(&target))
+                .and_then(|c| c.stance)
+                .unwrap_or_else(|| Stance::of_flags(flags));
+            // the target's eye height: a human sees a head and shoulders, not the feet
+            Vec3::new(
+                feet.x,
+                feet.y,
+                feet.z + det.eye_height[DetectionConfig::stance_index(stance)],
+            )
+        };
+        if nav.visible(eye, head) != Some(false) {
+            return true;
+        }
+        if !seated && !target_in_hull {
+            return false;
+        }
+        let from = if seated {
+            match leave_solid(nav, eye, head, det.hull_clear_m) {
+                Some(p) => p,
+                None => return false,
+            }
+        } else {
+            eye
+        };
+        let to = if target_in_hull {
+            match leave_solid(nav, head, from, det.hull_clear_m) {
+                Some(p) => p,
+                None => return false,
+            }
+        } else {
+            head
+        };
+        nav.visible(from, to) != Some(false)
     }
 
     /// Concealment of one target from `eye` this tick, after the cues (`0` in the open).

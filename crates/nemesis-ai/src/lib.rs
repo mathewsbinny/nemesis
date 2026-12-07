@@ -67,7 +67,7 @@ pub use motor::{
 };
 pub use perception::{
     BeliefState, ContactRecord, ContactSource, Detection, DetectionConfig, PerceptionContext,
-    SensorConfig, Stance, TargetCue,
+    SeatEye, SensorConfig, Stance, TargetCue, leave_solid,
 };
 pub use perch::{PerchBoard, PerchState, PerchTuning, RelocateReason, seed_perch_memory};
 pub use spread::{

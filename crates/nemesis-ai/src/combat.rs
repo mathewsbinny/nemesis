@@ -38,7 +38,7 @@ use crate::motor::{
     WeaponReading, WeaponTracker, posture_index,
 };
 use crate::perception::{
-    BeliefState, ContactSource, PerceptionContext, SensorConfig, Stance, TargetCue,
+    BeliefState, ContactSource, PerceptionContext, SeatEye, SensorConfig, Stance, TargetCue,
 };
 use crate::perch::{PerchBoard, PerchState, PerchTuning, RelocateReason, seed_perch_memory};
 use crate::spread::{
@@ -258,6 +258,8 @@ pub struct TacticalAgentManager {
     ride_waits: BTreeMap<AgentId, f32>,
     /// The level's ground cover and foliage (round BOT-17; none: no grass).
     concealment: Option<ConcealmentGrid>,
+    /// Seated agents' eyes as the host measured them for the next step (round BOT-45).
+    seat_eyes: BTreeMap<EntityId, SeatEye>,
     /// The human's grass settings (where grass is drawn, so where it conceals).
     grass_view: GrassView,
     /// Own agents' stance, last shot and sprint, as perception reads them this tick (swapped in `begin_tick`).
@@ -336,6 +338,7 @@ impl TacticalAgentManager {
             seated_in: BTreeMap::new(),
             ride_waits: BTreeMap::new(),
             concealment: None,
+            seat_eyes: BTreeMap::new(),
             grass_view: GrassView::default(),
             cues: BTreeMap::new(),
             next_cues: BTreeMap::new(),
@@ -386,6 +389,19 @@ impl TacticalAgentManager {
     /// from the human. `None`: no concealment anywhere (detection still fills gradually).
     pub fn set_concealment(&mut self, grid: Option<ConcealmentGrid>) {
         self.concealment = grid;
+    }
+
+    /// A seated agent's eye (round BOT-45): the host's measurement of the seat's gun or camera, used by the next
+    /// steps' perception while the agent is seated; `None` forgets it (the seated height over its position).
+    pub fn set_seat_eye(&mut self, entity: EntityId, eye: Option<SeatEye>) {
+        match eye {
+            Some(e) => {
+                self.seat_eyes.insert(entity, e);
+            }
+            None => {
+                self.seat_eyes.remove(&entity);
+            }
+        }
     }
 
     /// The level's ground cover, if set.
@@ -1606,6 +1622,7 @@ impl AgentController for TacticalAgentManager {
             cues: Some(&self.cues),
             spots: self.team_spots.get(&my_faction),
             sight: self.nav_world.as_deref(),
+            seat_eyes: Some(&self.seat_eyes),
         };
         st.belief
             .update_with(agent.entity_id, my_faction, &self.sensor, world, &ctx);
