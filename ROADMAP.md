@@ -159,3 +159,44 @@
   4. Overwatch perches (`perches`)
 
 **Exit Criteria**: All domain controllers and all 4 spatial learning layers verified deterministically on both `x86_64` and `i686` targets. *(Met)*
+
+---
+
+## Phase 11: NavMesh Area Costs, Runtime Blocking & Human-Fairness Perception/Motor *(Queued)*
+**Goal**: Bring Nemesis's 3D `NavMesh`, perception, aiming, and stuck-recovery up to parity with battle-tested human-fairness standards while remaining 100% engine-agnostic.
+
+### 11.1 3D `NavMesh` Area Costs & Runtime Blocking (`nemesis-nav`)
+- [ ] Add semantic area flags & traversal cost multipliers to `NavMesh` polygons (`FENCE` / breachable barrier at `4×` cost, `STEEP_SLOPE` at `3×` cost to avoid hillside sliding, `WATER` at `10×` cost).
+- [ ] Annotate `NavPath` waypoints with breach metadata (`breach_required: bool`) when a corridor crosses a `FENCE`-tagged polygon.
+- [ ] Add timed runtime polygon blocking (`block_area(pos, radius, duration_ticks)` / `unblock_area(pos, radius)`) so unbreakable barriers and live stuck spots dynamically penalize affected polygons without rebuilding the mesh.
+- [ ] Support offline 0.2 m voxel / Recast-compatible 3D convex polygon mesh ingestion (consuming offline collision/terrain exports from external host toolchains without requiring in-game ray-sampling).
+
+### 11.2 Obstacle Breaching on Stuck (`nemesis-proto`, `nemesis-nav`, `nemesis-ai`)
+- [ ] Add `ActionFlags::MELEE` (or breach action flag) to `nemesis-proto` so agents can trigger melee/breach swings across any host adapter.
+- [ ] Trigger `MELEE` automatically when following a path across a `breach_required` (`FENCE`) waypoint.
+- [ ] Add a staged stuck-recovery ladder in `TacticalAgentManager`: (1) melee/breach forward if blocked by a low/destructible barrier -> (2) jump/lateral strafe escape (consulting `TacticalMemory` stuck-escapes) -> (3) call `NavMesh::block_area` and replan around the obstacle if breaching fails.
+- [ ] Add headless scenario test in `nemesis-sim` verifying an agent breaches a destructible fence, or blocks & detours if the fence does not break.
+
+### 11.3 Focused vs. Peripheral FOV & Continuous Visual Awareness (`nemesis-ai`)
+- [ ] Extend `SensorConfig` with horizontal focused FOV (`~100°`), wider peripheral band (`~150°`), and vertical up/down FOV limits (zero vision behind the agent).
+- [ ] Restrict peripheral band detection strictly to moving or firing targets (stationary crouched targets in peripheral vision are ignored).
+- [ ] Replace binary instant spotting with continuous per-contact `awareness` (`0.0 -> 1.0`) buildup rate scaled by distance, angular proximity to view center, target movement/sprinting/firing, and crouched posture penalty.
+- [ ] Decay `awareness` continuously when a target leaves LOS or FOV; require `awareness >= 1.0` before a contact is eligible for weapon engagement.
+
+### 11.4 Hard Anti-Wallhack Awareness Caps (`nemesis-ai`)
+- [ ] Cap sound-only awareness strictly at `<= 0.75` (`HEAR_AWARENESS_CAP`) with distance-proportional positional noise — allows turning/investigating, **never** shooting from sound alone.
+- [ ] Cap teammate/squad callout awareness strictly at `<= 0.60` (`CALLOUT_AWARENESS_CAP`) — allows orienting/flanking, **never** blind-firing on radio reports alone.
+- [ ] Enforce memory-only contact rules: last-seen positions may drive looking, searching, flanking, or area ordnance/grenades, **never** direct-fire engagement without live LOS + `awareness >= 1.0`.
+- [ ] Add headless anti-wallhack regression tests verifying bots never fire at occluded, sound-only, callout-only, or memory-only contacts.
+
+### 11.5 Turn-Swing Aim Error, Tracking Lag & Performance Profiles (`nemesis-ai`)
+- [ ] Upgrade `Aimer` with turn-swing error (`aim_swing` proportional to angular turn required on target acquisition), exponential settling (`aim_settle`) down to a hard non-zero `aim_floor`, hard `turn_rate` cap, and moving-target `track_lag` so bots cannot snap-180 or laser-track strafing players.
+- [ ] Replace/extend discrete `SkillTier` with continuous `AgentPerformanceProfile` (`base_skill`, `combat_readiness`, deterministic bell-curve per-match `match_form`, bounded in-match momentum).
+- [ ] Enforce hard human-fairness ceilings (`effective_skill <= 0.92`, minimum reaction delay floor `>= 180 ms`, minimum angular sway floor) even at peak skill + peak match form.
+- [ ] Add unit & headless tests verifying turn-swing error, tracking lag, and all anti-aimbot floors at max skill + max form.
+
+### 11.6 Host-Adapter Virtual Player Readiness (`nemesis-proto` / Downstream Host Guides)
+- [ ] Document and validate the **Virtual Player (`is_ai = false`)** integration contract in [INTEGRATION.md](INTEGRATION.md) (persistent match-lifetime player slots, native respawn/kit/vehicle/objective ownership, and cross-match persistent roster + `TacticalMemory` lifecycle).
+- [ ] Verify clean `AgentCommand` coverage for native multiplayer player actions (infantry movement, 6-DOF vehicle/aircraft/boat axes, seat mount/dismount, melee breach, parachute, kit gadgets, objective interact) with zero reliance on engine-native campaign AI.
+
+**Exit Criteria**: All 11.1–11.6 unit and headless `nemesis-sim` regression tests pass on `x86_64` and `i686` with zero clippy warnings.
