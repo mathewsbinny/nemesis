@@ -37,6 +37,7 @@ use crate::motor::{
     AgentPerformanceProfile, Aimer, BODY_AIM_HEIGHT_M, EYE_HEIGHT_M, SkillProfile, SkillTier,
     WeaponReading, WeaponTracker, posture_index,
 };
+use crate::overwatch::{Overwatch, OverwatchTuning, OverwatchView};
 use crate::perception::{
     BeliefState, ContactSource, PerceptionContext, SeatEye, SensorConfig, Stance, TargetCue,
 };
@@ -139,6 +140,8 @@ struct PerAgentState {
     zoom_since: Option<Tick>,
     /// The last tick an enemy was in sight (round BOT-40: tactical reloads wait for a quiet moment).
     last_threat_seen: Option<Tick>,
+    /// An armed driver's vantage points (round BOT-45b).
+    overwatch: Overwatch,
 }
 
 impl PerAgentState {
@@ -157,6 +160,7 @@ impl PerAgentState {
             jitter_seed: 0,
             zoom_since: None,
             last_threat_seen: None,
+            overwatch: Overwatch::default(),
         }
     }
 }
@@ -260,6 +264,10 @@ pub struct TacticalAgentManager {
     concealment: Option<ConcealmentGrid>,
     /// Seated agents' eyes as the host measured them for the next step (round BOT-45).
     seat_eyes: BTreeMap<EntityId, SeatEye>,
+    /// Seated agents whose seat has a gun of its own (round BOT-45b; the host's reading).
+    seat_guns: std::collections::BTreeSet<EntityId>,
+    /// Armed drivers' overwatch (round BOT-45b).
+    overwatch_tuning: OverwatchTuning,
     /// The human's grass settings (where grass is drawn, so where it conceals).
     grass_view: GrassView,
     /// Own agents' stance, last shot and sprint, as perception reads them this tick (swapped in `begin_tick`).
@@ -339,6 +347,8 @@ impl TacticalAgentManager {
             ride_waits: BTreeMap::new(),
             concealment: None,
             seat_eyes: BTreeMap::new(),
+            seat_guns: std::collections::BTreeSet::new(),
+            overwatch_tuning: OverwatchTuning::default(),
             grass_view: GrassView::default(),
             cues: BTreeMap::new(),
             next_cues: BTreeMap::new(),
@@ -402,6 +412,31 @@ impl TacticalAgentManager {
                 self.seat_eyes.remove(&entity);
             }
         }
+    }
+
+    /// Whether a seated agent's seat has a gun of its own (round BOT-45b): a tank's main gun, a gunner's ring. Such
+    /// a crew keeps its seat at a stop (`LegExecutor::set_seat_context`), an armed rider stays aboard while a
+    /// teammate drives, and an armed driver parked with nothing in sight moves to a vantage point
+    /// (`crate::overwatch`). The host clears it when the agent leaves the seat.
+    pub fn set_seat_gun(&mut self, entity: EntityId, armed: bool) {
+        if armed {
+            self.seat_guns.insert(entity);
+        } else {
+            self.seat_guns.remove(&entity);
+        }
+    }
+
+    /// Overwatch tuning (round BOT-45b).
+    pub fn set_overwatch_tuning(&mut self, tuning: OverwatchTuning) {
+        self.overwatch_tuning = tuning;
+    }
+
+    /// How many vantage points an agent's overwatch chose, and the one it holds (tests, telemetry).
+    pub fn overwatch_of(&self, agent_index: u32) -> Option<(u32, Option<Vec3>)> {
+        self.agents
+            .iter()
+            .find(|(id, _)| id.index() == agent_index)
+            .map(|(_, st)| (st.overwatch.moves, st.overwatch.vantage()))
     }
 
     /// The level's ground cover, if set.
@@ -1576,6 +1611,9 @@ impl AgentController for TacticalAgentManager {
         st.weapon.tick_decay();
         if let Some(&r) = self.weapon_readings.get(&agent.agent_id.index()) {
             st.weapon.sync(r);
+        } else {
+            // No reading now (a seat without a gun of its own; round BOT-45b): the stale one is dropped.
+            st.weapon.forget_game();
         }
         for ev in world.events {
             match *ev {
@@ -2272,6 +2310,44 @@ impl AgentController for TacticalAgentManager {
             };
             if in_vehicle && primary.is_some_and(|p| p.currently_visible) {
                 st.legs.hold_for_fight();
+            }
+            // Armed seats (round BOT-45b): the crew keeps its vehicle; an armed rider stays while a teammate drives;
+            // an armed driver parked with nothing in sight moves to a vantage point over its objective.
+            let armed_seat = in_vehicle && self.seat_guns.contains(&agent.entity_id);
+            let my_vehicle = st.legs.seated().map(|s| s.0);
+            let driver_aboard = my_vehicle.is_some_and(|v| {
+                self.drivers
+                    .iter()
+                    .any(|(a, d)| *a != agent.agent_id && d.2 == v && d.1 == my_faction)
+            });
+            st.legs.set_seat_context(armed_seat, driver_aboard);
+            let ground = st.legs.current_leg().and_then(|l| match l.mode {
+                LegMode::Ground => Some(LocomotionDomain::Tracked),
+                LegMode::Boat => Some(LocomotionDomain::Naval),
+                _ => None,
+            });
+            match (
+                armed_seat && st.legs.driving(),
+                ground,
+                self.nav_world.as_deref(),
+            ) {
+                (true, Some(domain), Some(nw)) if seat_override.is_none() => {
+                    let view = OverwatchView {
+                        now: world.tick,
+                        dt_s: world.dt_seconds,
+                        pos: my_pos,
+                        speed: Vec3::new(my_vel.x, my_vel.y, 0.0).length(),
+                        threat_visible: primary.is_some_and(|p| p.currently_visible),
+                        objective: objective_now,
+                        domain,
+                        faction: my_faction,
+                    };
+                    if let Some(v) = st.overwatch.step(nw, &view, &self.overwatch_tuning) {
+                        nav_goal = Some(v);
+                    }
+                }
+                _ if !in_vehicle => st.overwatch.reset(),
+                _ => {}
             }
             st.legs.tuning.foot_speed = f32::max(desired_speed, 1.0);
             let plans_before = st.legs.stats.plans;

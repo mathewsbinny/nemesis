@@ -126,6 +126,8 @@ human in that seat.
   - with limited ammunition the bot does not fire past 75 m; with unlimited ammunition (or no report) the old range
     rules hold;
   - tests: `nemesis-sim` phase18.
+  - a reading the host stops giving (a seat without a gun of its own) is dropped and the bot's own count takes
+    over again, loaded (round BOT-45b; §12).
 - **Planned — human-like aim:**
   - a reaction delay drawn from the bot's skill;
   - a flick that overshoots and settles;
@@ -315,7 +317,28 @@ parameters for these systems, not as neural networks.
   that stops to fight is not stuck: BOT-38's stall rule (out after 15 s without 5 m of progress) restarts while the
   agent has a visible threat (MP_005 live: crews boarded, stopped to shoot and were all out 15 s later). Before it, BOT-16's MP_005 runs had 0 kills from vehicle seats and seated bots saw a target in 0-2% of
   samples.
-- **Planned:** passenger boarding of moving vehicles, vehicle choice, flying and sailing, combined arms (when to
+- **Built (round BOT-45b):**
+  - **Seated fire.** A bot in a seat without a gun of its own fires by the tracker's own model: the host gives no
+    weapon reading there, and the tracker drops the last one (`WeaponTracker::forget_game`). Before, the rifle's
+    last reading stayed; the shots counted in the seat emptied that magazine, a game magazine refills only on a new
+    reading, and the bot never fired again (MP_005: a tank driver had targets in sight for minutes and 0 shots
+    commanded). A seat with a gun of its own is read by the host like a hand weapon (a tank's gun: one round, the
+    game's reload), so its fire follows the gun's magazine (scenario `phase19_seated_fire`).
+  - **Armed seats keep their crew.** The host marks a seat whose gun is its own (`set_seat_gun`). Its driver stops
+    at the end of a vehicle leg instead of getting out; an armed rider stays aboard while a teammate drives (no
+    stall, no getting out at its own stop), as a player in a tank or on a gunner's ring does. Unarmed seats get out
+    at their stop as before (`LegExecutor::set_seat_context`).
+  - **Overwatch.** An armed driver stopped with nothing in sight for 45 s moves to a vantage point over its
+    objective: the navigation world's machine-gun vantage points and two rings (35 m, 70 m) around the objective,
+    moved onto the vehicle's ground, scored by how much of the objective and its surroundings they overlook from
+    the gun's height, less exposure and distance; points used lately are skipped, so a crew that keeps seeing
+    nothing works its way round (`overwatch.rs`). It never reads where an enemy is. MP_005: a tank sat on its flag
+    among buildings for 27 minutes.
+  - **Riders wait for a driver who is coming.** A rider whose vehicle has not moved since it got in waits up to
+    45 s (`LegTuning::rider_wait_ticks`) before the stall rule applies; the navigation world drops a ride whose
+    driver's seat nobody holds or is coming to (`check_plan`). Before, passengers left after 15 s while their driver
+    was still walking to the vehicle.
+- **Planned:** passenger boarding of moving vehicles, flying and sailing, combined arms (when to
   take, crew and leave each vehicle, escorts, bail-out).
 
 ---

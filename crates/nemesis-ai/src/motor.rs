@@ -513,6 +513,17 @@ impl WeaponTracker {
         self.game = Some(r);
     }
 
+    /// The host stopped reading a weapon (round BOT-45b): the agent sat down in a vehicle seat without a gun of its
+    /// own, or the weapon was dropped. The last reading would otherwise stay: its magazine, emptied by the shots
+    /// this tracker counted, never refilled (a reload ends only on a new reading), so a seated bot never fired
+    /// again. Back to the default model, loaded, until the next reading.
+    pub fn forget_game(&mut self) {
+        if self.game.take().is_some() {
+            self.ammo_in_mag = self.mag_capacity;
+            self.reload_ticks_remaining = 0;
+        }
+    }
+
     /// A magazine worth topping up while no enemy is in sight (only with a game reading: the default model has no
     /// partial reload).
     #[must_use]
@@ -849,6 +860,36 @@ mod tests {
         let mut inf = WeaponTracker::default();
         inf.sync(reading(0, 0, true));
         assert!(inf.needs_reload());
+    }
+
+    /// Round BOT-45b: a bot that sits down in a seat without a gun of its own loses its rifle's reading; the
+    /// tracker goes back to its own model, loaded. Before, the last reading stayed, its magazine ran down by the
+    /// shots counted in the seat and never refilled: MP_005's tank driver saw targets for minutes and never fired.
+    #[test]
+    fn a_forgotten_reading_reloads_the_default_model() {
+        let mut w = WeaponTracker::default();
+        w.sync(reading(1, 30, false));
+        assert!(w.try_fire());
+        w.cooldown_ticks = 0;
+        assert!(!w.try_fire(), "empty, waiting for the game's reload");
+        w.start_reload();
+        for _ in 0..200 {
+            w.tick_decay();
+        }
+        assert!(
+            !w.try_fire(),
+            "a game magazine is never refilled by the model"
+        );
+        w.forget_game();
+        assert!(w.game.is_none() && !w.is_reloading());
+        assert!(w.try_fire(), "the default model fires again");
+        // Nothing to forget: the default model is left as it is.
+        let mut d = WeaponTracker {
+            ammo_in_mag: 3,
+            ..WeaponTracker::default()
+        };
+        d.forget_game();
+        assert_eq!(d.ammo_in_mag, 3);
     }
 
     /// Round BOT-40: a part-empty magazine is worth topping up (only with a game reading); a full one is not.

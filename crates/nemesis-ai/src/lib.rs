@@ -14,6 +14,7 @@ pub mod influence;
 pub mod learning;
 pub mod legs;
 pub mod motor;
+pub mod overwatch;
 pub mod perception;
 pub mod perch;
 pub mod spread;
@@ -65,6 +66,7 @@ pub use motor::{
     MAX_EFFECTIVE_SKILL, MAX_MATCH_FORM_ABS, MAX_MOMENTUM_ABS, MIN_EFFECTIVE_SKILL, SkillProfile,
     SkillTier, TACTICAL_RELOAD_SHARE, WeaponReading, WeaponTracker, posture_index,
 };
+pub use overwatch::{Overwatch, OverwatchTuning, OverwatchView};
 pub use perception::{
     BeliefState, ContactRecord, ContactSource, Detection, DetectionConfig, PerceptionContext,
     SeatEye, SensorConfig, Stance, TargetCue, leave_solid,

@@ -127,6 +127,11 @@ pub struct LegTuning {
     pub ride_stall_ticks: u32,
     /// See `ride_stall_ticks`, metres.
     pub ride_stall_m: f32,
+    /// A rider whose vehicle has not moved since it got in waits this many ticks for its driver before the stall
+    /// rule applies (round BOT-45b: MP_005 passengers got in, their driver was still walking to the vehicle, and
+    /// they were out after the 15 s stall). The navigation world drops a ride whose driver nobody is coming to
+    /// take (`check_plan`), so the wait only covers a driver on the way.
+    pub rider_wait_ticks: u32,
     /// Ticks between `check_plan` calls.
     pub check_every: u32,
     /// Ticks per second (seat waits are planned in seconds).
@@ -150,6 +155,7 @@ impl Default for LegTuning {
             seat_refuse_ticks: 1800,
             ride_stall_ticks: 450,
             ride_stall_m: 5.0,
+            rider_wait_ticks: 1350,
             check_every: 15,
             tick_hz: 30,
         }
@@ -191,6 +197,10 @@ pub struct LegExecutor {
     abandon_ride: bool,
     /// Where the agent's vehicle was at the start of the current stall window (round BOT-38).
     stall_window: Option<(Tick, Vec3)>,
+    /// The seat has a gun of its own: the agent keeps it at a leg's end instead of getting out (round BOT-45b).
+    keep_seat: bool,
+    /// A teammate drives the agent's vehicle (round BOT-45b): an armed rider stays with it.
+    driver_aboard: bool,
     pub stats: LegStats,
     pub tuning: LegTuning,
 }
@@ -234,6 +244,8 @@ impl LegExecutor {
             vehicle_hint: None,
             abandon_ride: false,
             stall_window: None,
+            keep_seat: false,
+            driver_aboard: false,
             stats: LegStats::default(),
             tuning,
         }
@@ -555,6 +567,25 @@ impl LegExecutor {
         }
     }
 
+    /// The seat's context this tick (round BOT-45b). `keep_seat`: the seat has a gun of its own (a tank's main gun,
+    /// a gunner's ring), so a crew keeps it as a player does: a driver stops at the end of a vehicle leg instead of
+    /// getting out (the decision layer moves it on: `crate::overwatch`), an armed rider stays aboard while
+    /// `driver_aboard` (a teammate drives) and is not stalled out while the vehicle stands. Without a gun, riders
+    /// and drivers get out at their stop as before.
+    pub fn set_seat_context(&mut self, keep_seat: bool, driver_aboard: bool) {
+        self.keep_seat = keep_seat;
+        self.driver_aboard = driver_aboard;
+    }
+
+    /// Whether the agent drives its vehicle now: seated on a vehicle leg as its driver (also once stopped at the
+    /// leg's end with [`Self::set_seat_context`]'s `keep_seat`).
+    pub fn driving(&self) -> bool {
+        self.seated.is_some()
+            && self
+                .current_leg()
+                .is_some_and(|l| l.mode.in_vehicle() && l.role == Some(SeatRole::Driver))
+    }
+
     /// The seated agent is fighting (round BOT-45): a crew that stops to fight is not stuck, so the stall window
     /// starts again. MP_005 live: crews boarded, stopped to shoot and were all out 15 s later.
     pub fn hold_for_fight(&mut self) {
@@ -568,7 +599,7 @@ impl LegExecutor {
             && !self.falling
             && matches!(self.phase, LegPhase::Moving)
             && self.current_leg().is_some_and(|l| l.mode.in_vehicle());
-        if !on_vehicle_leg {
+        if !on_vehicle_leg || (self.keep_seat && self.driver_aboard && self.riding()) {
             self.stall_window = None;
             return false;
         }
@@ -576,7 +607,16 @@ impl LegExecutor {
             self.stall_window = Some((now, a.pos));
             return false;
         };
-        if now.0 < t0.0 + u64::from(self.tuning.ride_stall_ticks) {
+        // A rider still where it got in waits for its driver first.
+        let window =
+            if self.riding() && plan_dist(a.pos, self.ride_board_pos) < self.tuning.ride_stall_m {
+                self.tuning
+                    .ride_stall_ticks
+                    .max(self.tuning.rider_wait_ticks)
+            } else {
+                self.tuning.ride_stall_ticks
+            };
+        if now.0 < t0.0 + u64::from(window) {
             return false;
         }
         self.stall_window = None;
@@ -761,6 +801,25 @@ impl LegExecutor {
     ) {
         out.locomotion.move_dir = Vec3::ZERO;
         out.locomotion.desired_speed = 0.0;
+        // An armed driver keeps its seat at the stop (round BOT-45b): it holds there, braked.
+        if self.keep_seat
+            && a.in_vehicle
+            && leg.mode.in_vehicle()
+            && leg.role == Some(SeatRole::Driver)
+            && matches!(
+                leg.exit,
+                LegTransition::Dismount { .. }
+                    | LegTransition::Beach { .. }
+                    | LegTransition::Dock { .. }
+                    | LegTransition::Land { .. }
+            )
+        {
+            out.vehicle_controls.brake = 1.0;
+            self.phase = LegPhase::Arrived;
+            self.phase_since = now;
+            self.stats.legs_done += 1;
+            return;
+        }
         match leg.exit {
             LegTransition::None => {
                 self.phase = LegPhase::Arrived;
@@ -869,6 +928,11 @@ impl LegExecutor {
         out.locomotion.move_dir = Vec3::ZERO;
         out.locomotion.desired_speed = 0.0;
         self.ride_moved = self.ride_moved.max(plan_dist(a.pos, self.ride_board_pos));
+        // An armed rider stays with a teammate's vehicle wherever it goes (round BOT-45b).
+        if self.keep_seat && self.driver_aboard {
+            self.stopped_since = None;
+            return;
+        }
         let still = a.vel.length() < 0.8;
         self.stopped_since = match (still, self.stopped_since) {
             (true, None) => Some(now),
@@ -1169,7 +1233,8 @@ mod tests {
     #[test]
     fn a_passenger_in_a_vehicle_nobody_drives_gets_out_and_walks() {
         // BOT-38 live (MP_005): bots took passenger seats of vehicles nobody drove and sat there all match. The
-        // host seats the agent at once; the vehicle never moves: after the stall time it gets out and walks.
+        // host seats the agent at once; the vehicle never moves: after the stall time it gets out and walks. A rider
+        // still where it got in first waits for its driver (round BOT-45b: `rider_wait_ticks`, 45 s).
         stalled_vehicle_is_left(true);
     }
 
@@ -1197,7 +1262,7 @@ mod tests {
         };
         let goal = Vec3::new(40.0, 0.0, 0.0);
         let (mut seated_at, mut out_at) = (None, None);
-        for t in 1..1500u64 {
+        for t in 1..2400u64 {
             let mut out = AgentIntents::default();
             let _ = ex.tick(&mut nav, &a, Some(goal), Tick(t), &NoOverlay, &mut out);
             match out.seat_command {
@@ -1224,14 +1289,128 @@ mod tests {
             panic!("seated at {seated_at:?}, out at {out_at:?}");
         };
         let waited = out - seated;
+        let window = u64::from(if passenger {
+            ex.tuning.rider_wait_ticks
+        } else {
+            ex.tuning.ride_stall_ticks
+        });
         assert!(
-            (u64::from(ex.tuning.ride_stall_ticks)..u64::from(ex.tuning.ride_stall_ticks) + 30)
-                .contains(&waited),
+            (window..window + 30).contains(&waited),
             "waited {waited} ticks"
         );
         assert_eq!(ex.stats.ride_stalls, 1, "{:?}", ex.stats);
         assert!(nav.foot_only_plans >= 1, "{:?}", ex.stats);
         assert!(a.pos.x > 30.0, "still at the jeep: {:?}", a.pos);
+    }
+
+    /// Round BOT-45b: a driver whose seat has a gun stops at the end of its vehicle leg and keeps the seat; without
+    /// a gun it gets out there as before.
+    #[test]
+    fn an_armed_driver_keeps_its_seat_at_the_stop() {
+        for armed in [true, false] {
+            let mut nav = JeepWorld::default();
+            let mut ex = LegExecutor::default();
+            let mut a = LegAgent {
+                agent: AgentId::new(0, 0),
+                entity: EntityId::new(0, 0),
+                faction: FactionId(1),
+                pos: Vec3::ZERO,
+                vel: Vec3::ZERO,
+                yaw: 0.0,
+                in_vehicle: false,
+                profile: NavAgentProfile::default(),
+            };
+            let mut goal = Vec3::new(40.0, 0.0, 0.0);
+            let (mut dismounted, mut held_at_goal) = (false, false);
+            for t in 1..1500u64 {
+                if t == 500 {
+                    // A new goal: replanned in the seat, the leg ends in getting out.
+                    goal = Vec3::new(40.0, 30.0, 0.0);
+                }
+                ex.set_seat_context(armed && a.in_vehicle, false);
+                let mut out = AgentIntents::default();
+                let st = ex.tick(&mut nav, &a, Some(goal), Tick(t), &NoOverlay, &mut out);
+                match out.seat_command {
+                    SeatCommand::Mount { .. } if !a.in_vehicle => a.in_vehicle = true,
+                    SeatCommand::Dismount if a.in_vehicle => {
+                        a.in_vehicle = false;
+                        dismounted = true;
+                    }
+                    _ => {}
+                }
+                let step = out
+                    .locomotion
+                    .move_dir
+                    .normalize_or_zero()
+                    .scale(out.locomotion.desired_speed.min(8.0) / 30.0);
+                a.pos = a.pos + step;
+                if t > 500
+                    && st == LegStatus::Arrived
+                    && a.in_vehicle
+                    && plan_dist(a.pos, goal) < 4.0
+                {
+                    held_at_goal = true;
+                }
+            }
+            if armed {
+                assert!(
+                    !dismounted && held_at_goal,
+                    "armed: {:?} at {:?}",
+                    ex.stats,
+                    a.pos
+                );
+                assert!(ex.driving());
+            } else {
+                assert!(dismounted, "unarmed: {:?}", ex.stats);
+            }
+        }
+    }
+
+    /// Round BOT-45b: an armed rider stays with a teammate's vehicle while it stands (no stall, no getting out at
+    /// its stop); with nobody driving it waits for the driver (`rider_wait_ticks`) and then leaves.
+    #[test]
+    fn an_armed_rider_stays_while_a_teammate_drives() {
+        for aboard in [true, false] {
+            let mut nav = JeepWorld {
+                passenger: true,
+                ..JeepWorld::default()
+            };
+            let mut ex = LegExecutor::default();
+            let mut a = LegAgent {
+                agent: AgentId::new(0, 0),
+                entity: EntityId::new(0, 0),
+                faction: FactionId(1),
+                pos: Vec3::ZERO,
+                vel: Vec3::ZERO,
+                yaw: 0.0,
+                in_vehicle: false,
+                profile: NavAgentProfile::default(),
+            };
+            let goal = Vec3::new(40.0, 0.0, 0.0);
+            let mut left = false;
+            for t in 1..2400u64 {
+                ex.set_seat_context(a.in_vehicle, aboard && a.in_vehicle);
+                let mut out = AgentIntents::default();
+                let _ = ex.tick(&mut nav, &a, Some(goal), Tick(t), &NoOverlay, &mut out);
+                match out.seat_command {
+                    SeatCommand::Mount { .. } if !a.in_vehicle && !left => a.in_vehicle = true,
+                    SeatCommand::Dismount if a.in_vehicle => {
+                        a.in_vehicle = false;
+                        left = true;
+                    }
+                    _ => {}
+                }
+                if !a.in_vehicle {
+                    let step = out
+                        .locomotion
+                        .move_dir
+                        .normalize_or_zero()
+                        .scale(out.locomotion.desired_speed / 30.0);
+                    a.pos = a.pos + step;
+                }
+            }
+            assert_eq!(left, !aboard, "driver aboard {aboard}: {:?}", ex.stats);
+        }
     }
 
     /// Round BOT-45: a crew that has stopped to fight stays aboard.
