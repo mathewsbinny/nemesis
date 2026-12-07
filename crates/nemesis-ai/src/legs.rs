@@ -73,6 +73,8 @@ pub struct LegStats {
     /// Vehicles given up: the agent's vehicle moved less than `ride_stall_m` in `ride_stall_ticks` (a passenger
     /// nobody drives, a driver stuck on something), so it got out (round BOT-38).
     pub ride_stalls: u32,
+    /// Seats the plan did not use that the agent left (round BOT-MODES-2; also counted in `ride_stalls`).
+    pub off_plan_seats: u32,
 }
 
 /// The agent as the executor sees it this tick.
@@ -207,6 +209,8 @@ pub struct LegExecutor {
     /// Seated with no goal since (round BOT-MODES): an unarmed seat with nothing to do gets out after
     /// `ride_stall_ticks`, as a player would; before, a dropped plan left crews sitting for good (MP_004: 562 s).
     goalless_since: Option<Tick>,
+    /// Seated outside the plan since, and where (round BOT-MODES-2; `seated_off_plan`).
+    off_plan_seat: Option<(Tick, Vec3)>,
     pub stats: LegStats,
     pub tuning: LegTuning,
 }
@@ -254,6 +258,7 @@ impl LegExecutor {
             driver_aboard: false,
             seat_leg: None,
             goalless_since: None,
+            off_plan_seat: None,
             stats: LegStats::default(),
             tuning,
         }
@@ -474,6 +479,9 @@ impl LegExecutor {
         if !a.in_vehicle && self.seated.is_some() && self.phase != LegPhase::Boarding {
             self.seated = None;
         }
+        if self.seated_off_plan(a, now, out) {
+            return LegStatus::Running;
+        }
         let Some(goal) = goal else {
             if self.plan.is_some() {
                 self.clear(nav, a.entity);
@@ -654,6 +662,46 @@ impl LegExecutor {
         }
         self.stall_window = None;
         plan_dist(a.pos, p0) < self.tuning.ride_stall_m
+    }
+
+    /// A seat the plan does not use (round BOT-MODES-2): the host reports the agent seated, but the executor's
+    /// current leg is not a vehicle leg (a plan made on foot, e.g. the host gave the vehicle no locomotion domain),
+    /// or it never seated the agent and has no plan. Unless the seat has a gun of its own, the agent gets out once
+    /// the vehicle has stood still for `ride_stall_ticks` (a vehicle someone else drives keeps it aboard), and
+    /// keeps asking to get out until the host has it out. Live-train-2 MP_004: a bot sat parked in a vehicle the
+    /// host reported as domain Foot for 416 s, its foot plan steering nothing. Returns whether it is getting out.
+    fn seated_off_plan(&mut self, a: &LegAgent, now: Tick, out: &mut AgentIntents) -> bool {
+        let leg_in_vehicle = self.current_leg().is_some_and(|l| l.mode.in_vehicle());
+        let off_plan = a.in_vehicle
+            && !self.falling
+            && !self.keep_seat
+            && !self.driver_aboard
+            && !matches!(self.phase, LegPhase::Boarding | LegPhase::Dismounting)
+            && !leg_in_vehicle
+            && (self.seated.is_none() || self.current_leg().is_some());
+        if !off_plan {
+            self.off_plan_seat = None;
+            return false;
+        }
+        let (t0, p0) = *self.off_plan_seat.get_or_insert((now, a.pos));
+        if plan_dist(a.pos, p0) >= self.tuning.ride_stall_m {
+            // Someone drives it: the window starts again where it is now.
+            self.off_plan_seat = Some((now, a.pos));
+            return false;
+        }
+        let due = t0.0 + u64::from(self.tuning.ride_stall_ticks);
+        if now.0 < due {
+            return false;
+        }
+        if now.0 == due {
+            self.stats.ride_stalls += 1;
+            self.foot_only_until = Tick(now.0 + u64::from(self.tuning.seat_refuse_ticks));
+            self.stats.off_plan_seats += 1;
+        }
+        out.seat_command = SeatCommand::Dismount;
+        out.locomotion.move_dir = Vec3::ZERO;
+        out.locomotion.desired_speed = 0.0;
+        true
     }
 
     /// A seated agent the decision layer gives no goal (round BOT-MODES): a driver brakes; an armed seat keeps its
@@ -1259,6 +1307,72 @@ mod tests {
                 danger: 0.0,
                 made_at: req.now,
             })
+        }
+    }
+
+    /// Round BOT-MODES-2 (live-train-2 MP_004: 416 s parked): an agent the host reports seated while its plan is on
+    /// foot (a seat taken outside the plan, a vehicle with no locomotion domain) gets out once the vehicle has
+    /// stood for the stall time, and keeps asking until it is out; with a gun of its own, or a teammate at the
+    /// wheel, it stays; a vehicle that moves keeps it aboard.
+    #[test]
+    fn a_seat_the_plan_does_not_use_is_left_once_the_vehicle_stands() {
+        for (armed, moving, driver) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut nav = JeepWorld::default();
+            let mut ex = LegExecutor::default();
+            let mut a = LegAgent {
+                agent: AgentId::new(0, 0),
+                entity: EntityId::new(0, 0),
+                faction: FactionId(1),
+                pos: Vec3::ZERO,
+                vel: Vec3::ZERO,
+                yaw: 0.0,
+                in_vehicle: true,
+                profile: NavAgentProfile::default(),
+            };
+            let goal = Vec3::new(400.0, 0.0, 0.0);
+            let stall = u64::from(ex.tuning.ride_stall_ticks);
+            let mut asks = Vec::new();
+            for t in 1..(stall * 3) {
+                ex.set_seat_context(armed, driver);
+                if moving {
+                    a.pos = Vec3::new(t as f32 * 0.5, 0.0, 0.0);
+                }
+                let mut out = AgentIntents::default();
+                let _ = ex.tick(&mut nav, &a, Some(goal), Tick(t), &NoOverlay, &mut out);
+                if out.seat_command == SeatCommand::Dismount {
+                    asks.push(t);
+                }
+                // The host gets the agent out a few ticks after the first ask.
+                if asks.first().is_some_and(|&f| t >= f + 5) {
+                    a.in_vehicle = false;
+                }
+            }
+            if moving {
+                // Driven on, it boards by the plan and its seat is the plan's (the ride's own rules apply).
+                assert_eq!(ex.stats.off_plan_seats, 0, "{:?}", ex.stats);
+            } else if armed || driver {
+                assert!(
+                    asks.is_empty(),
+                    "armed {armed} moving {moving} driver {driver}: {asks:?} {:?}",
+                    ex.stats
+                );
+                assert_eq!(ex.stats.off_plan_seats, 0);
+            } else {
+                let first = asks[0];
+                assert!(
+                    first > stall && first <= stall + 2,
+                    "got out at {first}: {:?}",
+                    ex.stats
+                );
+                assert!(asks.len() >= 5, "asked again until out: {asks:?}");
+                assert_eq!(ex.stats.off_plan_seats, 1, "{:?}", ex.stats);
+                assert!(!a.in_vehicle);
+            }
         }
     }
 

@@ -490,6 +490,14 @@ impl TacticalAgentManager {
             .map(|(_, st)| (st.overwatch.moves, st.overwatch.vantage()))
     }
 
+    /// An agent's overwatch (telemetry, round BOT-MODES-2): vantages chosen, the one it holds, and why the last
+    /// tick did not move it on (`Overwatch::why`).
+    pub fn overwatch_status(&self, agent: AgentId) -> Option<(u32, Option<Vec3>, &'static str)> {
+        self.agents
+            .get(&agent)
+            .map(|st| (st.overwatch.moves, st.overwatch.vantage(), st.overwatch.why))
+    }
+
     /// The level's ground cover, if set.
     pub fn concealment(&self) -> Option<&ConcealmentGrid> {
         self.concealment.as_ref()
@@ -2441,7 +2449,10 @@ impl AgentController for TacticalAgentManager {
             }
             // Armed seats (round BOT-45b): the crew keeps its vehicle; an armed rider stays while a teammate drives;
             // an armed driver parked with nothing in sight moves to a vantage point over its objective.
-            let armed_seat = in_vehicle && self.seat_guns.contains(&agent.entity_id);
+            // A manned emplacement is a gun of its own too (round BOT-MODES-2: the leg executor's off-plan seat
+            // rule must not take a gunner off it; the emplacement's own idle release does).
+            let armed_seat =
+                in_vehicle && (self.seat_guns.contains(&agent.entity_id) || seated_gun.is_some());
             let my_vehicle = st.legs.seated().map(|s| s.0);
             let driver_aboard = my_vehicle.is_some_and(|v| {
                 self.drivers
@@ -2461,7 +2472,35 @@ impl AgentController for TacticalAgentManager {
                     LegMode::Ground => Some(LocomotionDomain::Tracked),
                     LegMode::Boat => Some(LocomotionDomain::Naval),
                     _ => None,
+                })
+                // Round BOT-MODES-2: no vehicle leg known (a replan that failed in the seat): the host's own
+                // reading of the vehicle's ground.
+                .or_else(|| {
+                    (in_vehicle
+                        && matches!(
+                            domain,
+                            LocomotionDomain::Wheeled
+                                | LocomotionDomain::Tracked
+                                | LocomotionDomain::Amphibious
+                                | LocomotionDomain::Naval
+                        ))
+                    .then_some(domain)
                 });
+            if in_vehicle {
+                st.overwatch.why = if !armed_seat {
+                    "unarmed"
+                } else if !st.legs.seated_driver() {
+                    "not_driver"
+                } else if ground.is_none() {
+                    "no_ground"
+                } else if self.nav_world.is_none() {
+                    "no_nav"
+                } else if seat_override.is_some() {
+                    "seat_command"
+                } else {
+                    st.overwatch.why
+                };
+            }
             match (
                 armed_seat && st.legs.seated_driver(),
                 ground,

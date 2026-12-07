@@ -78,6 +78,10 @@ pub struct Overwatch {
     tried: Vec<Vec3>,
     /// Vantages chosen.
     pub moves: u32,
+    /// Why the last tick did not move it on, for telemetry (round BOT-MODES-2): `unarmed`, `not_driver`,
+    /// `no_ground`, `no_nav`, `seat_command`, `threat`, `moving`, `waiting`, `no_vantage`, or `vantage` once it
+    /// chose one.
+    pub why: &'static str,
 }
 
 /// What the overwatch sees this tick.
@@ -120,12 +124,14 @@ impl Overwatch {
         t: &OverwatchTuning,
     ) -> Option<Vec3> {
         if v.threat_visible || v.speed > t.stopped_speed {
+            self.why = if v.threat_visible { "threat" } else { "moving" };
             self.idle_since = None;
             return self.vantage;
         }
         let since = *self.idle_since.get_or_insert(v.now);
         let idle_ticks = (t.idle_s / v.dt_s.max(1e-3)).round() as u64;
         if v.now.0 < since.0 + idle_ticks {
+            self.why = "waiting";
             return self.vantage;
         }
         self.idle_since = None;
@@ -140,6 +146,9 @@ impl Overwatch {
         if let Some(p) = self.choose(nw, v, t) {
             self.vantage = Some(p);
             self.moves += 1;
+            self.why = "vantage";
+        } else {
+            self.why = "no_vantage";
         }
         self.vantage
     }

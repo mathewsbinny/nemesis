@@ -372,6 +372,14 @@ parameters for these systems, not as neural networks.
   - **Seated with no goal.** A seated agent with no route keeps to the seat rules: a driver brakes; an armed seat, or
     a rider whose teammate drives, stays; anyone else gets out after the stall time (15 s). Before, an unarmed crew
     with no goal sat parked for minutes (MP_005 live: 562 s).
+  - **Seated outside the plan (round BOT-MODES-2).** An agent the host reports seated while its plan is on foot (a
+    seat the plan never took, or a vehicle the host reads as Foot) gets out once the vehicle has stood still for the
+    stall time, and asks again until it is out; an armed seat keeps it (`LegStats::off_plan_seats`). MP_004 live: a
+    crewed helicopter read as Foot sat parked 416 s while its foot plan steered nothing.
+  - **Overwatch without a vehicle leg.** When neither the current leg nor the boarding leg says the vehicle's ground,
+    the overwatch uses the host's domain for it (Wheeled, Tracked, Amphibious or Naval). Each tick it records why it
+    did not move on (`Overwatch::why`, read by `TacticalAgentManager::overwatch_status`) for the host's telemetry:
+    MP_005 live, an armed tank sat 344 s with no overwatch move and no line to say why.
 - **Planned:** passenger boarding of moving vehicles, flying and sailing, combined arms (when to
   take, crew and leave each vehicle, escorts, bail-out).
 
