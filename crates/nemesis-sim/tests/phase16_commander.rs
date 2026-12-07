@@ -299,12 +299,14 @@ fn tickets(us: u32, them: u32) -> ModeState {
         tickets: Some(us),
         tickets_max: Some(300),
         flags_held: None,
+        ..TeamScore::default()
     });
     m.set_team(TeamScore {
         team: THEM,
         tickets: Some(them),
         tickets_max: Some(300),
         flags_held: None,
+        ..TeamScore::default()
     });
     m
 }
@@ -495,12 +497,14 @@ fn sim(seed: u64, enemy: Enemy, ticks: u64) -> SimRun {
         tickets: Some(200),
         tickets_max: Some(300),
         flags_held: Some(2),
+        ..TeamScore::default()
     });
     mode.set_team(TeamScore {
         team: THEM,
         tickets: Some(180),
         tickets_max: Some(300),
         flags_held: Some(1),
+        ..TeamScore::default()
     });
     m.set_mode_state(Some(mode));
     let mut rt = NemesisRuntime::new(RuntimeConfig {

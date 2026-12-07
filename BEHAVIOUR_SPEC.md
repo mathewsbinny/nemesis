@@ -251,7 +251,7 @@ tickets, time left, objective charges, flag counts).
 - The enemy estimate counts reported contacts only; it has no notion of what the team cannot see (an unscouted
   objective is assumed lightly held), and no vehicle or kit weighting.
 - Units are whole squads; the commander does not split or merge squads, and it does not plan per vehicle.
-- Mode state is used as a posture with fixed thresholds; it does not yet set per-mode parameter bands (BOT-34).
+- The mode profiles (§10) are fixed tables per mode family and phase; they are not tuned from live play yet.
 - The plan has no tempo: it reacts each replan, with no waves, surges or lulls (BOT-32).
 - Order delivery is nearly instant (a few ticks); realistic delays are planned with §4.
 
@@ -259,8 +259,6 @@ tickets, time left, objective charges, flag counts).
 - **Pacing director (BOT-32):** the commander shapes only its own team's tempo: regroup and push in waves, surge when
   the mode's state calls for it, and quiet lulls. It builds on the reserve, regroup and posture above. It never spawns
   enemies behind a player and never uses information its team does not have.
-- **Mode profiles (BOT-34):** the host's mode name selects parameter bands (§10) for the thresholds and ratios this
-  section fixes today: reserve shares, attack and defend ratios, ticket thresholds, the last-stand clock.
 
 ---
 
@@ -276,15 +274,43 @@ parameters for these systems, not as neural networks.
 
 ---
 
-## 10. Difficulty, modes and the honesty audit — planned
+## 10. Difficulty, modes and the honesty audit
 
-- **Difficulty presets** set the trait and skill distributions of §5 and §9. An optional adaptive mode moves them
-  within a band from the human's performance, never past rule 2's limits, and logs every adjustment.
-- **Mode profiles.** Each game mode, and its state within the match, sets parameter bands over personality, aim
-  and risk, movement, attack tokens, squad tactics and pacing, plus the mode's information rules (for example, a
-  mode with no spot markers or minimap cues gives bots none either). The host names the modes; Nemesis only applies
-  the profile it is given.
-- **Honesty audit.** A test harness checks that every input reaching an agent is observable to a human in that seat
+- **Planned: difficulty presets** set the trait and skill distributions of §5 and §9. An optional adaptive mode moves
+  them within a band from the human's performance, never past rule 2's limits, and logs every adjustment.
+- **Built (round BOT-MODES, BOT-34): mode profiles** (`mode_profile.rs`). The host names the mode in its mode state
+  (`"era/key"`, for example `bc2/rush`); Nemesis maps the key to a family (Conquest, Rush including Gold Rush, Squad
+  Rush, Squad Deathmatch including team deathmatch, Air Superiority, co-op, unknown), the team to a side (attacker,
+  defender, even) and the match state to a phase:
+  - **Normal**; **Pressed** (Rush attackers with at most 35 % of their tickets; a ticket mode at most 0.6 of the
+    enemy's tickets or a quarter of its own start; a kill mode 10 or more kills behind); **Leading** (1.5 times the
+    enemy's tickets, or 10 or more kills ahead); **Desperate** (the last objective of an attack-defend mode, or in a
+    kill mode another team within 8 kills of the target and ahead).
+  - Each profile gives the commander's settings (§8) and an agent band: a cover bias, an investigate scale, an
+    order-compliance bias and a leash scale.
+  - Conquest: back-capping a quiet enemy flag gets a small bonus (0.2).
+  - Rush attackers: an assault needs three quarters of its strength up front, and squads regroup sooner (at half
+    strength); pressed, they wait for more (2.2 per enemy) and take more cover; desperate, they take less cover and
+    follow orders more closely.
+  - Rush defenders: 1.5 per enemy to hold, at least two squads on a threatened M-COM, a third of the units in reserve,
+    more cover, a shorter leash.
+  - Squad modes (Squad Rush, Squad Deathmatch): no reserve, a short leash, more cover. Squad Deathmatch hunts
+    (below). Air Superiority: no reserve.
+  - The family without a mode state, and an unknown key, give the neutral profile (the §8 defaults).
+- **Built: hunting** (`hunt.rs`), for modes with no objectives (Squad Deathmatch). Each squad goes to the cheapest
+  cluster of enemies its team reported (distance plus 40 m per enemy, within 300 m; half that when leading, 1.6 times
+  when desperate); with none, to the search point not swept for the longest, less the walk and the points other
+  squads already took. The host gives the search points (from the level's team bases); a squad that passes a point
+  sweeps it. Squads never read where an unreported enemy is.
+- **Built: objective use** (`objective_use.rs`), the press-and-hold of a Rush M-COM. The host gives the M-COMs as use
+  points (zone, position, the team that may use it, arm or defuse, hold time). One bot per point claims it: a bot of
+  the using team on foot, with no enemy within 15 m, that is within 30 m of the point or whose objective is (and at
+  most 90 m away); the nearest point first. It walks to the point, stops within 1.3 m,
+  faces it and holds interact. A claim lapses when the bot stops asking for it, and after 45 s without success the
+  bot is barred from that point for 30 s, so a teammate tries instead.
+- **Built: information rules.** A mode state with `hardcore` set turns spot markers off: bots neither send nor read
+  spots. The host sets it only when it reads the server's Hardcore setting (battlefield-opfor cannot read it yet).
+- **Planned: honesty audit.** A test harness checks that every input reaching an agent is observable to a human in that seat
   under the current mode's rules, and fails on any hidden-information use.
 
 ---
@@ -338,6 +364,14 @@ parameters for these systems, not as neural networks.
     45 s (`LegTuning::rider_wait_ticks`) before the stall rule applies; the navigation world drops a ride whose
     driver's seat nobody holds or is coming to (`check_plan`). Before, passengers left after 15 s while their driver
     was still walking to the vehicle.
+- **Built (round BOT-MODES, BOT-45b live fixes):**
+  - **Overwatch fires once the plan is gone.** A crew that lost its contact had its route cleared (the decision had no
+    goal), so the driver no longer counted as driving and overwatch never started (MP_005 live: an armed tank parked
+    208 s with no target). The leg executor now remembers the vehicle leg the agent boarded for (`seat_leg`), and a
+    seated driver counts as a driver with or without a route.
+  - **Seated with no goal.** A seated agent with no route keeps to the seat rules: a driver brakes; an armed seat, or
+    a rider whose teammate drives, stays; anyone else gets out after the stall time (15 s). Before, an unarmed crew
+    with no goal sat parked for minutes (MP_005 live: 562 s).
 - **Planned:** passenger boarding of moving vehicles, flying and sailing, combined arms (when to
   take, crew and leave each vehicle, escorts, bail-out).
 

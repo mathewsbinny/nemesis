@@ -47,6 +47,10 @@ pub struct TeamScore {
     pub tickets_max: Option<u32>,
     /// Flags (control points) the team holds.
     pub flags_held: Option<u32>,
+    /// The team's score in a kill-target mode (Squad Deathmatch: its kills), as the scoreboard shows it.
+    pub score: Option<u32>,
+    /// The score that wins the round (Squad Deathmatch: 50).
+    pub score_target: Option<u32>,
 }
 
 /// The game mode's state, reported by the host. Every field is information each player sees on the HUD or the
@@ -62,6 +66,11 @@ pub struct ModeState {
     /// Objectives left in the whole match for the attackers (Rush: the MCOMs not yet destroyed in this and the
     /// later stages). `Some(1)` means the last objective: both sides commit everything.
     pub objectives_remaining: Option<u32>,
+    /// The attacking team in a mode with sides (Rush), when the host knows it; else the profile takes the team whose
+    /// tickets the HUD shows (`crate::mode_profile::mode_side`).
+    pub attackers: Option<FactionId>,
+    /// A Hardcore server: no team spot markers or minimap cues (`crate::mode_profile::InfoRules`).
+    pub hardcore: bool,
 }
 
 impl ModeState {
@@ -175,6 +184,9 @@ pub struct CommanderConfig {
     pub last_stand_s: f32,
     /// Strength assumed for a unit with no reported members (soldiers).
     pub unit_default_strength: f32,
+    /// Added to the score of an enemy-held objective with no reported enemy near it and no threat on the influence
+    /// map (back-capping; round BOT-34's Conquest profile). 0 turns it off.
+    pub quiet_enemy_bonus: f32,
 }
 
 impl Default for CommanderConfig {
@@ -199,6 +211,7 @@ impl Default for CommanderConfig {
             lead_flags: 2,
             last_stand_s: 60.0,
             unit_default_strength: 4.0,
+            quiet_enemy_bonus: 0.0,
         }
     }
 }
@@ -459,6 +472,9 @@ pub fn plan_forces(input: &CommanderInput<'_>, cfg: &CommanderConfig) -> TeamPla
         input.mode,
         posture,
     );
+    if cfg.quiet_enemy_bonus > 0.0 {
+        back_cap_bonus(&mut ranked, input, cfg);
+    }
     nearest_first_on_ties(&mut ranked, input.units);
     let mut plan = TeamPlan {
         faction,
@@ -798,6 +814,30 @@ pub fn plan_forces(input: &CommanderInput<'_>, cfg: &CommanderConfig) -> TeamPla
     plan
 }
 
+/// Back-capping (round BOT-34): enemy-held objectives nobody on the team reported an enemy near, with no threat on
+/// the team's influence map, gain `cfg.quiet_enemy_bonus`; the ranking is sorted again (score, then id). Only the
+/// team's own reports count, so an objective the enemy holds unseen still looks quiet, as it would to a player.
+fn back_cap_bonus(
+    ranked: &mut [(ZoneObjective, f32)],
+    input: &CommanderInput<'_>,
+    cfg: &CommanderConfig,
+) {
+    let faction = input.faction;
+    for (z, score) in ranked.iter_mut() {
+        let enemy_held = z.owner.is_some_and(|o| o != faction);
+        if enemy_held
+            && contacts_near(faction, input.contacts, z.position, cfg.contact_radius_m) <= 0.0
+            && input.influence.sample_threat(z.position) <= 0.1
+        {
+            *score += cfg.quiet_enemy_bonus;
+        }
+    }
+    ranked.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| a.0.zone_id.cmp(&b.0.zone_id))
+    });
+}
+
 /// Score difference under which two ranked objectives count as equal for [`nearest_first_on_ties`].
 pub const TIE_SCORE: f32 = 0.05;
 
@@ -917,12 +957,14 @@ mod tests {
             tickets: Some(40),
             tickets_max: Some(300),
             flags_held: None,
+            ..TeamScore::default()
         });
         m.set_team(TeamScore {
             team: FactionId(2),
             tickets: Some(220),
             tickets_max: Some(300),
             flags_held: None,
+            ..TeamScore::default()
         });
         assert_eq!(posture(me, Some(&m), &cfg), Posture::Cautious);
         assert_eq!(posture(FactionId(2), Some(&m), &cfg), Posture::HoldLead);

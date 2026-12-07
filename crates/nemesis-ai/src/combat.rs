@@ -30,13 +30,16 @@ use crate::game_squad::{
     OrderTuning, PlanContext, PlannedMission, RequestKind, Responder, SquadAction,
     bot_request_need, leash_factor,
 };
+use crate::hunt::{HuntConfig, HuntInput, SearchPoint, plan_hunt, record_visits};
 use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
 use crate::legs::{LegAgent, LegExecutor, LegPhase, LegStats};
+use crate::mode_profile::{ModeProfile, mode_profile};
 use crate::motor::{
     AgentPerformanceProfile, Aimer, BODY_AIM_HEIGHT_M, EYE_HEIGHT_M, SkillProfile, SkillTier,
     WeaponReading, WeaponTracker, posture_index,
 };
+use crate::objective_use::{UseBoard, UsePoint, UseSeeker, UseStep};
 use crate::overwatch::{Overwatch, OverwatchTuning, OverwatchView};
 use crate::perception::{
     BeliefState, ContactSource, PerceptionContext, SeatEye, SensorConfig, Stance, TargetCue,
@@ -282,6 +285,13 @@ pub struct TacticalAgentManager {
     destroyed_seen: std::collections::BTreeSet<ZoneId>,
     /// Each team's latest commander plan.
     team_plans: BTreeMap<FactionId, TeamPlan>,
+    /// Places a hunting squad sweeps when its team knows of no enemy (round BOT-12; the host's level data).
+    search_points: Vec<SearchPoint>,
+    /// When each team last swept each search point (clock seconds).
+    hunt_visits: BTreeMap<FactionId, BTreeMap<usize, f32>>,
+    hunt_config: HuntConfig,
+    /// Objectives used by holding the interact input, and who is on each (round BOT-08).
+    use_board: UseBoard,
     last_command_tick: Option<Tick>,
     telemetry: TelemetryLog,
     debug_draw: DebugDrawBuffer,
@@ -357,6 +367,10 @@ impl TacticalAgentManager {
             mode_state: None,
             destroyed_seen: std::collections::BTreeSet::new(),
             team_plans: BTreeMap::new(),
+            search_points: Vec::new(),
+            hunt_visits: BTreeMap::new(),
+            hunt_config: HuntConfig::default(),
+            use_board: UseBoard::new(),
             last_command_tick: None,
             telemetry: TelemetryLog::new(telemetry_mask),
             debug_draw: DebugDrawBuffer::default(),
@@ -378,6 +392,43 @@ impl TacticalAgentManager {
     /// The mode state, created empty on first use.
     pub fn mode_state_mut(&mut self) -> &mut ModeState {
         self.mode_state.get_or_insert_with(ModeState::default)
+    }
+
+    /// The mode profile `faction` plays with now (round BOT-34): from the mode state and the commander's settings;
+    /// the neutral profile without a mode state.
+    pub fn mode_profile(&self, faction: FactionId) -> ModeProfile {
+        mode_profile(
+            self.mode_state.as_ref(),
+            faction,
+            &self.strategic_policy.allocation,
+        )
+    }
+
+    /// The level's search points for hunting squads (round BOT-12: Squad Deathmatch has no objectives). Level data
+    /// every player knows (bases, the shared vehicle, the middle); a new list forgets the sweeps.
+    pub fn set_search_points(&mut self, points: &[SearchPoint]) {
+        if self.search_points != points {
+            self.search_points = points.to_vec();
+            self.hunt_visits.clear();
+        }
+    }
+
+    pub fn search_points(&self) -> &[SearchPoint] {
+        &self.search_points
+    }
+
+    /// The objectives in play that a soldier uses by holding interact (round BOT-08: Rush M-COMs, Gold Rush crates),
+    /// as every player's HUD shows them. Call on each change (or each step).
+    pub fn set_use_points(&mut self, points: &[UsePoint]) {
+        self.use_board.set_points(points);
+    }
+
+    pub fn use_board(&self) -> &UseBoard {
+        &self.use_board
+    }
+
+    pub fn use_board_mut(&mut self) -> &mut UseBoard {
+        &mut self.use_board
     }
 
     /// `faction`'s latest commander plan (the game squads' plan when the team has game squads).
@@ -1168,29 +1219,59 @@ impl TacticalAgentManager {
             self.destroyed_seen.insert(zone);
             self.game_squads.invalidate_zone(zone);
         }
-        if world.tick.0.is_multiple_of(10) && !zones.is_empty() {
+        if world.tick.0.is_multiple_of(10) {
             for &team in &teams {
                 let Some(inf) = self.influence_maps.get(&team) else {
                     continue;
                 };
+                // The mode's profile (round BOT-34) sets the commander's bands; a mode without objectives hunts
+                // (round BOT-12, Squad Deathmatch).
+                let profile = self.mode_profile(team);
+                let hunting = zones.is_empty() && profile.hunt && !self.search_points.is_empty();
+                if zones.is_empty() && !hunting {
+                    continue;
+                }
                 let units = self.game_squad_units(team);
                 let contacts = self
                     .game_squads
                     .commander(team)
                     .map(|c| team_contacts(&self.command_graph, c))
                     .unwrap_or_default();
-                let plan = plan_forces(
-                    &CommanderInput {
-                        faction: team,
-                        objectives: zones,
-                        contacts: &contacts,
-                        influence: inf,
-                        opponent_model: self.opponent_models.get(&team),
-                        units: &units,
-                        mode: self.mode_state.as_ref(),
-                    },
-                    &self.strategic_policy.allocation,
-                );
+                let plan = if hunting {
+                    let visits = self.hunt_visits.entry(team).or_default();
+                    record_visits(
+                        visits,
+                        &self.search_points,
+                        &units,
+                        now_s,
+                        &self.hunt_config,
+                    );
+                    plan_hunt(
+                        &HuntInput {
+                            faction: team,
+                            contacts: &contacts,
+                            units: &units,
+                            search: &self.search_points,
+                            visits,
+                            now_s,
+                            phase: profile.phase,
+                        },
+                        &self.hunt_config,
+                    )
+                } else {
+                    plan_forces(
+                        &CommanderInput {
+                            faction: team,
+                            objectives: zones,
+                            contacts: &contacts,
+                            influence: inf,
+                            opponent_model: self.opponent_models.get(&team),
+                            units: &units,
+                            mode: self.mode_state.as_ref(),
+                        },
+                        &profile.commander,
+                    )
+                };
                 let missions: BTreeMap<u8, PlannedMission> = plan
                     .tasks
                     .iter()
@@ -1602,6 +1683,8 @@ impl AgentController for TacticalAgentManager {
             |p| p.to_skill_profile(),
         );
         let readiness = perf_profile.map_or(0.5, |p| p.effective_readiness());
+        // The mode's behaviour band and information rules for this bot's team (round BOT-34).
+        let mode_band = self.mode_profile(my_faction);
         let st = self
             .agents
             .entry(agent.agent_id)
@@ -1658,7 +1741,12 @@ impl AgentController for TacticalAgentManager {
             concealment: self.concealment.as_ref(),
             grass: self.grass_view,
             cues: Some(&self.cues),
-            spots: self.team_spots.get(&my_faction),
+            // Hardcore: no team spot markers, so a teammate's spot tells this bot nothing (BOT-34).
+            spots: if mode_band.info.spot_markers {
+                self.team_spots.get(&my_faction)
+            } else {
+                None
+            },
             sight: self.nav_world.as_deref(),
             seat_eyes: Some(&self.seat_eyes),
         };
@@ -1796,6 +1884,7 @@ impl AgentController for TacticalAgentManager {
                 + st.weapon.suppression * 0.35
                 + reload_bonus
                 + readiness_cover_bonus
+                + mode_band.agent.cover_bias
                 - risk_mod)
                 .max(0.0)
         } else {
@@ -1807,7 +1896,7 @@ impl AgentController for TacticalAgentManager {
             _ => 0.0,
         };
 
-        let order_compliance = 0.80 + 0.35 * readiness;
+        let order_compliance = 0.80 + 0.35 * readiness + mode_band.agent.compliance_bias;
         let order_score = active_order.map_or(0.0, |o| {
             order_compliance
                 * match o.mission {
@@ -1820,12 +1909,13 @@ impl AgentController for TacticalAgentManager {
 
         // A game squad's order pulls harder the farther the member is outside the order area (the leash).
         let order_score = squad_order.map_or(order_score, |(pos, radius)| {
+            let radius = radius * mode_band.agent.leash_scale;
             order_score * (leash_factor(my_pos.distance(pos), radius) / 0.6).min(1.8)
         });
 
         let investigate_score = match primary {
             Some(p) if !p.currently_visible && p.confidence > 0.2 => {
-                (0.75 + 0.40 * readiness) * 0.55 * p.confidence
+                (0.75 + 0.40 * readiness) * 0.55 * p.confidence * mode_band.agent.investigate_scale
             }
             _ => 0.0,
         };
@@ -2052,6 +2142,40 @@ impl AgentController for TacticalAgentManager {
             }
         };
 
+        // Objectives used by holding interact (round BOT-08: arm or defuse an M-COM, a Gold Rush crate): one bot of
+        // the right team claims the point its squad is sent to, walks up, faces it and holds the input. A close
+        // visible enemy is fought first; kit support and answered requests come first too.
+        let on_foot_now = domain == LocomotionDomain::Foot
+            && !world
+                .components
+                .flags
+                .get(agent.entity_id)
+                .is_some_and(|f| f.contains(EntityStateFlags::IN_VEHICLE));
+        let close_threat = primary.is_some_and(|p| {
+            p.currently_visible
+                && my_pos.distance(p.last_known_pos) <= self.use_board.tuning.threat_close_m
+        });
+        let use_step = if support_goal.is_none() {
+            self.use_board.step(
+                &UseSeeker {
+                    agent: agent.agent_id,
+                    faction: my_faction,
+                    pos: my_pos,
+                    objective: squad_order.map(|(p, _)| p).or(st.objective),
+                    on_foot: on_foot_now,
+                    close_threat,
+                },
+                self.clock_s,
+            )
+        } else {
+            None
+        };
+        let target_goal = match use_step {
+            Some(UseStep::Approach(p)) => Some(p),
+            Some(UseStep::Use { .. }) => None,
+            None => target_goal,
+        };
+
         let my_flags = world
             .components
             .flags
@@ -2064,6 +2188,7 @@ impl AgentController for TacticalAgentManager {
             // Movement through the NavWorld: perch, lane, overlay, then the leg executor.
             let mut nav_goal = target_goal;
             let routine = support_goal.is_none()
+                && use_step.is_none()
                 && matches!(
                     chosen_intent,
                     TacticalIntent::MoveToObjective
@@ -2220,7 +2345,10 @@ impl AgentController for TacticalAgentManager {
                 seated_in: seated_gun,
                 threat: primary.map(|p| p.last_known_pos),
                 objective: objective_now,
-                free: !in_vehicle && claimed_goal.is_none() && !walking_to_seat,
+                free: !in_vehicle
+                    && claimed_goal.is_none()
+                    && !walking_to_seat
+                    && use_step.is_none(),
             };
             match self.emplacements.step(&seeker, self.clock_s) {
                 Some(GunStep::Approach(p)) => nav_goal = Some(p),
@@ -2321,13 +2449,21 @@ impl AgentController for TacticalAgentManager {
                     .any(|(a, d)| *a != agent.agent_id && d.2 == v && d.1 == my_faction)
             });
             st.legs.set_seat_context(armed_seat, driver_aboard);
-            let ground = st.legs.current_leg().and_then(|l| match l.mode {
-                LegMode::Ground => Some(LocomotionDomain::Tracked),
-                LegMode::Boat => Some(LocomotionDomain::Naval),
-                _ => None,
-            });
+            // The vehicle's ground: the current leg's, else (parked after the plan ended or was dropped) the leg that
+            // seated it. Round BOT-MODES: live on MP_005 a parked armed tank's plan was dropped whenever its decision
+            // had no goal (suppressing a lost contact), so it no longer counted as driving and sat 208 s.
+            let ground = st
+                .legs
+                .current_leg()
+                .map(|l| l.mode)
+                .or_else(|| st.legs.seat_leg().map(|(_, m)| m))
+                .and_then(|m| match m {
+                    LegMode::Ground => Some(LocomotionDomain::Tracked),
+                    LegMode::Boat => Some(LocomotionDomain::Naval),
+                    _ => None,
+                });
             match (
-                armed_seat && st.legs.driving(),
+                armed_seat && st.legs.seated_driver(),
                 ground,
                 self.nav_world.as_deref(),
             ) {
@@ -2510,6 +2646,18 @@ impl AgentController for TacticalAgentManager {
             }
         }
 
+        // Using an objective: stand, face it, hold interact (the game's use test wants 2 m and the objective in
+        // front; the hold timer restarts when the input is let go).
+        if let Some(UseStep::Use { toward, .. }) = use_step {
+            intents.locomotion.move_dir = Vec3::ZERO;
+            intents.locomotion.desired_speed = 0.0;
+            intents.locomotion.crouch = false;
+            if !primary.is_some_and(|p| p.currently_visible) && toward.length_sq() > 1e-6 {
+                intents.aim.aim_dir = st.aimer.look_toward(toward, world.dt_seconds);
+            }
+            intents.engagement.interact = true;
+        }
+
         // Populate high-level semantic intent & target for hosts driving native order systems
         // (preserving SupportAlly if kit support already claimed intent).
         if support_goal.is_none() {
@@ -2540,7 +2688,7 @@ impl AgentController for TacticalAgentManager {
             }
             intents.intent.target_entity = primary.map(|p| p.entity_id);
         }
-        if let Some(p) = primary.filter(|p| p.currently_visible) {
+        if let Some(p) = primary.filter(|p| p.currently_visible && mode_band.info.spot_markers) {
             intents.engagement.spot_target = true;
             self.next_spots
                 .entry(my_faction)

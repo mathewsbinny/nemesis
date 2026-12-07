@@ -10,10 +10,13 @@ pub mod concealment;
 pub mod decision;
 pub mod domains;
 pub mod game_squad;
+pub mod hunt;
 pub mod influence;
 pub mod learning;
 pub mod legs;
+pub mod mode_profile;
 pub mod motor;
+pub mod objective_use;
 pub mod overwatch;
 pub mod perception;
 pub mod perch;
@@ -54,18 +57,27 @@ pub use game_squad::{
     SquadAction, SquadMember, SquadOrder, SyncResult, TeamRequest, bot_request_need, leash_factor,
     weigh_follower,
 };
+pub use hunt::{
+    HUNT_CONTACT_ZONE_BASE, HUNT_SEARCH_ZONE_BASE, HuntConfig, HuntInput, SearchPoint, plan_hunt,
+    record_visits,
+};
 pub use influence::InfluenceMap2D;
 pub use learning::{
     MemoryError, OpponentModel, PerchRecord, StuckEscapeRecord, TacticalBandit, TacticalMemory,
     TacticalPlay,
 };
 pub use legs::{LegAgent, LegExecutor, LegPhase, LegStats, LegStatus, LegTuning, vehicle_axes};
+pub use mode_profile::{
+    AgentBand, InfoRules, ModeFamily, ModePhase, ModeProfile, ModeSide, mode_era, mode_phase,
+    mode_profile, mode_side,
+};
 pub use motor::{
     AgentPerformanceProfile, Aimer, BODY_AIM_HEIGHT_M, EYE_HEIGHT_M,
     HUMAN_MAX_TURN_RATE_RAD_PER_SEC, HUMAN_MIN_AIM_SPREAD_RAD, HUMAN_MIN_REACTION_TICKS,
     MAX_EFFECTIVE_SKILL, MAX_MATCH_FORM_ABS, MAX_MOMENTUM_ABS, MIN_EFFECTIVE_SKILL, SkillProfile,
     SkillTier, TACTICAL_RELOAD_SHARE, WeaponReading, WeaponTracker, posture_index,
 };
+pub use objective_use::{UseBoard, UseKind, UsePoint, UseSeeker, UseStats, UseStep, UseTuning};
 pub use overwatch::{Overwatch, OverwatchTuning, OverwatchView};
 pub use perception::{
     BeliefState, ContactRecord, ContactSource, Detection, DetectionConfig, PerceptionContext,

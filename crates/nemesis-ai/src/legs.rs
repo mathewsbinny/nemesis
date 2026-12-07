@@ -201,6 +201,12 @@ pub struct LegExecutor {
     keep_seat: bool,
     /// A teammate drives the agent's vehicle (round BOT-45b): an armed rider stays with it.
     driver_aboard: bool,
+    /// The role and mode of the last vehicle leg entered, kept while seated after the plan is gone (round BOT-MODES:
+    /// a parked armed driver whose plan was dropped was no longer "driving", so its overwatch never ran).
+    seat_leg: Option<(Option<SeatRole>, LegMode)>,
+    /// Seated with no goal since (round BOT-MODES): an unarmed seat with nothing to do gets out after
+    /// `ride_stall_ticks`, as a player would; before, a dropped plan left crews sitting for good (MP_004: 562 s).
+    goalless_since: Option<Tick>,
     pub stats: LegStats,
     pub tuning: LegTuning,
 }
@@ -246,6 +252,8 @@ impl LegExecutor {
             stall_window: None,
             keep_seat: false,
             driver_aboard: false,
+            seat_leg: None,
+            goalless_since: None,
             stats: LegStats::default(),
             tuning,
         }
@@ -278,6 +286,20 @@ impl LegExecutor {
     /// The seat the executor believes it occupies.
     pub const fn seated(&self) -> Option<(EntityId, u8)> {
         self.seated
+    }
+
+    /// The role and mode of the vehicle leg that put the agent in its seat, while it stays seated (also after the
+    /// plan ended or was dropped).
+    pub fn seat_leg(&self) -> Option<(Option<SeatRole>, LegMode)> {
+        self.seated.and(self.seat_leg)
+    }
+
+    /// The agent sits in a vehicle as its driver: on a driving leg now, or parked after one (round BOT-MODES).
+    pub fn seated_driver(&self) -> bool {
+        self.driving()
+            || self
+                .seat_leg()
+                .is_some_and(|(r, m)| m.in_vehicle() && r == Some(SeatRole::Driver))
     }
 
     /// Restricts plans to one vehicle (a ride: the driver who claimed this agent's request), or lifts the
@@ -339,6 +361,7 @@ impl LegExecutor {
             nav.release_plan(p.id, a.entity);
         }
         self.goal = Some(goal);
+        self.goalless_since = None;
         self.planned_at = now;
         self.version = nav.version();
         self.stats.plans += 1;
@@ -386,6 +409,11 @@ impl LegExecutor {
         let Some(plan) = self.plan.as_ref() else {
             return;
         };
+        if let Some(l) = plan.legs.get(self.leg)
+            && l.mode.in_vehicle()
+        {
+            self.seat_leg = Some((l.role, l.mode));
+        }
         let id = plan.id;
         let needs_refine = plan.legs.get(self.leg).is_some_and(|l| !l.refined);
         if needs_refine
@@ -450,7 +478,7 @@ impl LegExecutor {
             if self.plan.is_some() {
                 self.clear(nav, a.entity);
             }
-            return LegStatus::Idle;
+            return self.seated_without_goal(a, now, out);
         };
 
         // A vehicle that does not move gets the agent out (a passenger nobody drives, a driver stuck on something).
@@ -538,11 +566,16 @@ impl LegExecutor {
         }
 
         let Some(leg) = self.current_leg().cloned() else {
-            return LegStatus::Idle;
+            // The plan is done (its last leg ended in a seat): an unarmed seat with nowhere to go gets out.
+            return self.seated_without_goal(a, now, out);
         };
         match self.phase {
             LegPhase::Arrived => {
                 out.locomotion.desired_speed = 0.0;
+                // Arrived in a seat (a vehicle leg that ends where the goal is): as with no goal.
+                if self.seated_without_goal(a, now, out) == LegStatus::Running {
+                    return LegStatus::Running;
+                }
                 return LegStatus::Arrived;
             }
             LegPhase::Boarding => {
@@ -621,6 +654,42 @@ impl LegExecutor {
         }
         self.stall_window = None;
         plan_dist(a.pos, p0) < self.tuning.ride_stall_m
+    }
+
+    /// A seated agent the decision layer gives no goal (round BOT-MODES): a driver brakes; an armed seat keeps its
+    /// crew (overwatch moves an armed driver on); a rider whose teammate drives stays; anyone else gets out after
+    /// `ride_stall_ticks`.
+    fn seated_without_goal(
+        &mut self,
+        a: &LegAgent,
+        now: Tick,
+        out: &mut AgentIntents,
+    ) -> LegStatus {
+        if !a.in_vehicle || self.seated.is_none() || self.falling {
+            self.goalless_since = None;
+            return LegStatus::Idle;
+        }
+        let driver = self
+            .seat_leg()
+            .is_some_and(|(r, _)| r == Some(SeatRole::Driver));
+        if driver {
+            out.vehicle_controls.brake = 1.0;
+        }
+        if self.keep_seat || (self.driver_aboard && !driver) {
+            self.goalless_since = None;
+            return LegStatus::Idle;
+        }
+        let since = *self.goalless_since.get_or_insert(now);
+        if now.0 >= since.0 + u64::from(self.tuning.ride_stall_ticks) {
+            if now.0 == since.0 + u64::from(self.tuning.ride_stall_ticks) {
+                self.stats.ride_stalls += 1;
+            }
+            out.seat_command = SeatCommand::Dismount;
+            out.locomotion.move_dir = Vec3::ZERO;
+            out.locomotion.desired_speed = 0.0;
+            return LegStatus::Running;
+        }
+        LegStatus::Idle
     }
 
     fn seat_timeout(&self) -> u32 {
@@ -1362,6 +1431,83 @@ mod tests {
                 assert!(ex.driving());
             } else {
                 assert!(dismounted, "unarmed: {:?}", ex.stats);
+            }
+        }
+    }
+
+    /// Round BOT-MODES (BOT-45b live): a seated driver whose decision drops its goal (a lost contact) still counts as
+    /// the driver, so overwatch can move it; armed it keeps the seat and brakes, unarmed it gets out after the stall
+    /// time instead of sitting parked for good.
+    #[test]
+    fn a_seated_driver_without_a_goal_is_still_the_driver_and_unarmed_gets_out() {
+        for armed in [true, false] {
+            let mut nav = JeepWorld::default();
+            let mut ex = LegExecutor::default();
+            let mut a = LegAgent {
+                agent: AgentId::new(0, 0),
+                entity: EntityId::new(0, 0),
+                faction: FactionId(1),
+                pos: Vec3::ZERO,
+                vel: Vec3::ZERO,
+                yaw: 0.0,
+                in_vehicle: false,
+                profile: NavAgentProfile::default(),
+            };
+            let goal = Vec3::new(40.0, 0.0, 0.0);
+            let (mut seated_at, mut out_at, mut dropped_at) = (None, None, None);
+            let mut driver_while_dropped = true;
+            for t in 1..2400u64 {
+                ex.set_seat_context(armed && a.in_vehicle, false);
+                // The goal goes away a second after the agent is seated.
+                let g = match seated_at {
+                    Some(s) if t > s + 30 => {
+                        dropped_at.get_or_insert(t);
+                        None
+                    }
+                    _ => Some(goal),
+                };
+                let mut out = AgentIntents::default();
+                let _ = ex.tick(&mut nav, &a, g, Tick(t), &NoOverlay, &mut out);
+                match out.seat_command {
+                    SeatCommand::Mount { .. } if !a.in_vehicle && out_at.is_none() => {
+                        a.in_vehicle = true;
+                        seated_at = Some(t);
+                    }
+                    SeatCommand::Dismount if a.in_vehicle => {
+                        a.in_vehicle = false;
+                        out_at = Some(t);
+                    }
+                    _ => {}
+                }
+                if !a.in_vehicle {
+                    let step = out
+                        .locomotion
+                        .move_dir
+                        .normalize_or_zero()
+                        .scale(out.locomotion.desired_speed / 30.0);
+                    a.pos = a.pos + step;
+                }
+                if g.is_none() && a.in_vehicle {
+                    driver_while_dropped &= ex.seated_driver();
+                    assert!(out.vehicle_controls.brake > 0.5, "a parked driver brakes");
+                }
+            }
+            let Some(dropped) = dropped_at else {
+                panic!("the goal was never dropped: {:?}", ex.stats);
+            };
+            assert!(driver_while_dropped, "armed {armed}: {:?}", ex.stats);
+            if armed {
+                assert_eq!(out_at, None, "armed driver kept its seat: {:?}", ex.stats);
+            } else {
+                let Some(out) = out_at else {
+                    panic!("the unarmed driver stayed: {:?}", ex.stats);
+                };
+                let window = u64::from(ex.tuning.ride_stall_ticks);
+                assert!(
+                    (window..window + 30).contains(&(out - dropped)),
+                    "out {} ticks after the goal went",
+                    out - dropped
+                );
             }
         }
     }

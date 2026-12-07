@@ -570,6 +570,7 @@ pub unsafe extern "C" fn nemesis_world_set_team_score(
         tickets: known(tickets),
         tickets_max: known(tickets_max),
         flags_held: known(flags_held),
+        ..TeamScore::default()
     });
     NemesisStatus::Ok
 }
