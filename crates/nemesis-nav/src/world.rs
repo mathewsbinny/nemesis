@@ -792,6 +792,13 @@ pub trait NavWorld: core::fmt::Debug {
     ) -> Option<Vec3> {
         None
     }
+
+    /// The flight floor at a point (round BOT-15): the height of the ground and anything solid on it (roofs, trees,
+    /// masts) that an aircraft must stay above, from the backend's air layer. `None`: no air layer here (the pilot
+    /// then keeps its clearance over where it took off and over the route's own heights).
+    fn air_floor(&self, _x: f32, _y: f32) -> Option<f32> {
+        None
+    }
 }
 
 /// A [`NavBackend`] seen as a single-domain [`NavWorld`] (grid, waypoint graph, simple mesh): plans have one foot

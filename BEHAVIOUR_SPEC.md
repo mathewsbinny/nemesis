@@ -380,8 +380,40 @@ parameters for these systems, not as neural networks.
     the overwatch uses the host's domain for it (Wheeled, Tracked, Amphibious or Naval). Each tick it records why it
     did not move on (`Overwatch::why`, read by `TacticalAgentManager::overwatch_status`) for the host's telemetry:
     MP_005 live, an armed tank sat 344 s with no overwatch move and no line to say why.
-- **Planned:** passenger boarding of moving vehicles, flying and sailing, combined arms (when to
-  take, crew and leave each vehicle, escorts, bail-out).
+- **Built (round BOT-15): flying and sailing** (`flight.rs`, wired into the leg executor). The pilot of a
+  helicopter, plane or boat is fed by the occupant input path only: it sets the seat's axes (throttle or
+  collective, yaw, pitch, roll, brake), the gear and the bomb release, as a player's pad would, and never writes to
+  the vehicle. The host reads the vehicle's pose, speed and crew count once a tick (`CraftState`); the pilot sees no
+  more than a player in the seat would. All tunings are estimates [E] to be confirmed live.
+  - **Hands, not autopilot.** Each pilot has its own reaction lag (3-11 ticks), slew limit, gain error, a slow
+    wander on every axis, a preferred terrain clearance (28-56 m), an attack cone and a stand-off distance, drawn
+    from its seed and skill (`PilotHands`); a low skill is slower and looser. Gunfire from an armed pilot seat is
+    held until the nose is inside the cone: a pilot does not spray while turning.
+  - **Learnt controls.** The pilot learns in flight whether each of pitch, roll and yaw acts the way it expects
+    (an axis flips after 10 clear disagreements and 4 times as many as agreements), and learns the collective that
+    holds a hover. A game with an inverted axis is flown after a few seconds of wobble, as a player would adapt.
+  - **Helicopters (BFBC2, Vietnam, BFBC1).** Wait on the pad for riders (up to the leg's wait), lift straight up,
+    then transit at the preferred clearance over the highest ground ahead (`NavWorld::air_floor`, causeway's air
+    fields; without them, the height it took off from, so it flies higher there), strafe from a stand-off ring in Setup / Run / Break passes
+    when armed, orbit the objective at a distance for its gunners when not, and land at the leg's end: approach,
+    slow descent, touch down, then the riders get out (`craft_down`).
+  - **Planes (BF1943).** Ground roll holding the runway heading, rotate, climb out, gear up above 18 m; bank-to-turn
+    on the route; loiter over the objective; attack runs alternate level bomb passes (release at the throw distance,
+    70 m up) with strafing dives that pull out on a floor look-ahead; air targets are pursued. A pilot whose plane is
+    below 20% health and more than 45 m up bails out with the parachute (the host gives no vehicle health yet, so
+    this is off live). Planes do not land yet; they loiter.
+  - **Boats (PBR, RHIB, BFBC1 boats, BF1943 LCVP).** Wait for riders (an LCVP for 4 riders or 20 s, other boats 2
+    or 6 s), steer by pure pursuit on the water route, run onto the beach at the leg's end and hold a little
+    throttle until grounded, then the riders get out; a boat that stops making way backs off and tries again. A
+    bot driving a cradled LCVP asks the host for the same cradle release a human's throttle gets.
+  - **No perfect flying.** Lag, wander and gain error stay on at every skill; the pilot only knows a target it or
+    its crew sees (the agent's primary contact); a target more than 15 m above the air floor counts as an air
+    target.
+  - Tests: `flight.rs` unit tests on simple models (`flight_sim.rs`): a helicopter over a hill on six seeds takes
+    off, transits and lands without touching the floor; an inverted roll is learnt; a plane takes off from a field
+    and a carrier deck, bombs and strafes; a boat beaches with its riders; a stuck boat backs off.
+- **Planned:** passenger boarding of moving vehicles, plane landing, vehicle health from the host (bail-out),
+  combined arms (when to take, crew and leave each vehicle, escorts).
 
 ---
 

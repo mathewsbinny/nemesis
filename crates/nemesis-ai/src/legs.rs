@@ -30,6 +30,7 @@ use nemesis_nav::{
 use nemesis_proto::{AgentId, EntityId, FactionId, SeatCommand, Tick, Vec3, VehicleControlAxes};
 
 use crate::channels::AgentIntents;
+use crate::flight::{CraftKind, CraftState, Pilot, PilotOutput, PilotTarget, PilotTask};
 
 /// What the executor is doing.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -104,6 +105,10 @@ pub struct LegTuning {
     pub glide_speed: f32,
     /// Vehicle legs: waypoint radius, metres, per mode (ground, boat, heli, plane).
     pub vehicle_arrive_m: [f32; 4],
+    /// Flying legs with a pilot (the host gives the craft, round BOT-15): waypoint radius on the plan, metres, for
+    /// helicopters and aeroplanes. The pilot keeps its own clearance over the route's heights, so a point is
+    /// passed over, not reached in three dimensions.
+    pub piloted_arrive_m: [f32; 2],
     /// Ticks without 0.5 m of progress before a stuck replan.
     pub stuck_ticks: u32,
     /// A foot leg that ends in boarding and stops making progress (`board_stall_ticks`) this close (plan distance)
@@ -148,6 +153,7 @@ impl Default for LegTuning {
             swim_speed: 1.5,
             glide_speed: 5.0,
             vehicle_arrive_m: [3.0, 5.0, 8.0, 40.0],
+            piloted_arrive_m: [25.0, 150.0],
             stuck_ticks: 90,
             board_arrive_m: 3.5,
             board_stall_ticks: 15,
@@ -211,6 +217,18 @@ pub struct LegExecutor {
     goalless_since: Option<Tick>,
     /// Seated outside the plan since, and where (round BOT-MODES-2; `seated_off_plan`).
     off_plan_seat: Option<(Tick, Vec3)>,
+    /// The craft the agent sits in, from the host (round BOT-15): set every tick while seated.
+    craft: Option<CraftState>,
+    /// The agent's pilot / helmsman while it drives a helicopter, aeroplane or boat.
+    pilot: Option<Pilot>,
+    pilot_target: Option<PilotTarget>,
+    pilot_seed: u64,
+    pilot_skill: f32,
+    pilot_out: Option<PilotOutput>,
+    /// Ticks left of a bomb release press.
+    release_ticks: u8,
+    /// The craft's height over the flight floor, when the navigation world knows the floor.
+    craft_height: Option<f32>,
     pub stats: LegStats,
     pub tuning: LegTuning,
 }
@@ -259,6 +277,14 @@ impl LegExecutor {
             seat_leg: None,
             goalless_since: None,
             off_plan_seat: None,
+            craft: None,
+            pilot: None,
+            pilot_target: None,
+            pilot_seed: 0,
+            pilot_skill: 0.5,
+            pilot_out: None,
+            release_ticks: 0,
+            craft_height: None,
             stats: LegStats::default(),
             tuning,
         }
@@ -465,8 +491,24 @@ impl LegExecutor {
     }
 
     /// One tick: plan if needed, then execute the current leg into `out` (locomotion, seat command, vehicle
-    /// axes, chute and jump flags). `goal` is where the decision layer wants the agent (reached on foot).
+    /// axes, chute and jump flags). `goal` is where the decision layer wants the agent (reached on foot). A driver
+    /// of a helicopter, aeroplane or boat with its craft's state ([`Self::set_craft`]) flies or steers it with its
+    /// own pilot ([`crate::flight`], round BOT-15).
     pub fn tick(
+        &mut self,
+        nav: &mut dyn NavWorld,
+        a: &LegAgent,
+        goal: Option<Vec3>,
+        now: Tick,
+        overlay: &dyn CostOverlay,
+        out: &mut AgentIntents,
+    ) -> LegStatus {
+        let status = self.tick_legs(nav, a, goal, now, overlay, out);
+        self.fly(nav, a, goal, out);
+        status
+    }
+
+    fn tick_legs(
         &mut self,
         nav: &mut dyn NavWorld,
         a: &LegAgent,
@@ -539,6 +581,7 @@ impl LegExecutor {
             && self.phase == LegPhase::Moving
             && now.0 >= self.best_at.0 + u64::from(self.tuning.stuck_ticks)
             && !self.riding()
+            && !self.pilot_waiting()
         {
             want = true;
             self.stats.replans_stuck += 1;
@@ -640,7 +683,11 @@ impl LegExecutor {
             && !self.falling
             && matches!(self.phase, LegPhase::Moving)
             && self.current_leg().is_some_and(|l| l.mode.in_vehicle());
-        if !on_vehicle_leg || (self.keep_seat && self.driver_aboard && self.riding()) {
+        if !on_vehicle_leg
+            || (self.keep_seat && self.driver_aboard && self.riding())
+            || self.pilot_waiting()
+            || !self.craft_down()
+        {
             self.stall_window = None;
             return false;
         }
@@ -728,7 +775,8 @@ impl LegExecutor {
             return LegStatus::Idle;
         }
         let since = *self.goalless_since.get_or_insert(now);
-        if now.0 >= since.0 + u64::from(self.tuning.ride_stall_ticks) {
+        // An aircraft lands first (its pilot puts it down, `fly`).
+        if now.0 >= since.0 + u64::from(self.tuning.ride_stall_ticks) && self.craft_down() {
             if now.0 == since.0 + u64::from(self.tuning.ride_stall_ticks) {
                 self.stats.ride_stalls += 1;
             }
@@ -745,7 +793,17 @@ impl LegExecutor {
             Some(LegTransition::Board { wait_s, .. }) => wait_s.max(0.0),
             _ => 0.0,
         };
-        self.tuning.seat_timeout_ticks + (wait * self.tuning.tick_hz as f32) as u32
+        // Getting out of an aircraft waits for the landing; a boat gets its beach run.
+        let extra = match self.craft.map(|c| c.kind) {
+            Some(k) if k.flies() && self.phase == LegPhase::Dismounting && !self.craft_down() => {
+                return u32::MAX / 2;
+            }
+            Some(CraftKind::Boat) if self.phase == LegPhase::Dismounting => {
+                20 * self.tuning.tick_hz
+            }
+            _ => 0,
+        };
+        self.tuning.seat_timeout_ticks + (wait * self.tuning.tick_hz as f32) as u32 + extra
     }
 
     fn riding(&self) -> bool {
@@ -754,7 +812,10 @@ impl LegExecutor {
     }
 
     fn arrive_radius(&self, leg: &NavLeg) -> f32 {
+        let piloted = self.craft.is_some_and(|c| c.kind.flies());
         match leg.mode {
+            LegMode::Heli if piloted => self.tuning.piloted_arrive_m[0],
+            LegMode::Plane if piloted => self.tuning.piloted_arrive_m[1],
             LegMode::Ground => self.tuning.vehicle_arrive_m[0],
             LegMode::Boat => self.tuning.vehicle_arrive_m[1],
             LegMode::Heli => self.tuning.vehicle_arrive_m[2],
@@ -811,7 +872,9 @@ impl LegExecutor {
         while self.wp < n {
             let w = leg.points[self.wp];
             let prev_action = leg.points[self.wp - 1].action;
-            let reached = if prev_action != WaypointAction::None || flying {
+            let reached = if flying && self.craft.is_some() {
+                plan_dist(a.pos, w.pos) <= radius
+            } else if prev_action != WaypointAction::None || flying {
                 a.pos.distance(w.pos) <= radius.max(0.6)
             } else {
                 plan_dist(a.pos, w.pos) <= radius && (a.pos.z - w.pos.z).abs() < 2.5
@@ -890,8 +953,9 @@ impl LegExecutor {
     fn at_leg_end(&self, a: &LegAgent, leg: &NavLeg, now: Tick) -> bool {
         let r = self.arrive_radius(leg);
         match leg.mode {
+            // Flying legs end over their point when a pilot flies them (it lands, or the riders jump, from there).
             LegMode::Heli | LegMode::Plane => {
-                if matches!(leg.exit, LegTransition::Parachute { .. }) {
+                if self.craft.is_some() || matches!(leg.exit, LegTransition::Parachute { .. }) {
                     plan_dist(a.pos, leg.end) <= r
                 } else {
                     a.pos.distance(leg.end) <= r
@@ -1031,8 +1095,9 @@ impl LegExecutor {
         if leg.role == Some(SeatRole::Driver) {
             out.vehicle_controls.brake = 1.0;
         }
-        let slow = plan_dist(a.vel, Vec3::ZERO) < 1.5;
-        if jump || slow || leg.role != Some(SeatRole::Driver) {
+        let down = self.craft_down();
+        let slow = plan_dist(a.vel, Vec3::ZERO) < 1.5 && down;
+        if jump || slow || (leg.role != Some(SeatRole::Driver) && down) {
             out.seat_command = SeatCommand::Dismount;
             if jump {
                 out.locomotion.deploy_chute = true;
@@ -1062,7 +1127,9 @@ impl LegExecutor {
             && self
                 .stopped_since
                 .is_some_and(|s| now.0 >= s.0 + 3 * u64::from(self.tuning.tick_hz));
-        if (near_end && (still || jump)) || landed_elsewhere {
+        // Out of an aircraft only once it is down (or by parachute).
+        let down = self.craft_down();
+        if (near_end && (jump || (still && down))) || (landed_elsewhere && down) {
             self.phase = LegPhase::Dismounting;
             self.phase_since = now;
             out.seat_command = SeatCommand::Dismount;
@@ -1071,6 +1138,191 @@ impl LegExecutor {
                 self.falling = true;
             }
         }
+    }
+
+    /// The craft the agent sits in this tick (round BOT-15), `None` on foot or when the host cannot read it.
+    pub fn set_craft(&mut self, craft: Option<CraftState>) {
+        self.craft = craft;
+    }
+
+    /// The craft last given.
+    pub const fn craft(&self) -> Option<CraftState> {
+        self.craft
+    }
+
+    /// The agent's primary contact for its pilot (from its own belief), if any.
+    pub fn set_pilot_target(&mut self, target: Option<PilotTarget>) {
+        self.pilot_target = target;
+    }
+
+    /// The seed and skill the agent's pilot hands are drawn from (taken by the next pilot made).
+    pub fn set_pilot_hands(&mut self, seed: u64, skill: f32) {
+        self.pilot_seed = seed;
+        self.pilot_skill = skill;
+    }
+
+    /// What the agent's pilot did this tick (`None` unless it drives a helicopter, aeroplane or boat).
+    pub const fn pilot_output(&self) -> Option<&PilotOutput> {
+        self.pilot_out.as_ref()
+    }
+
+    /// The agent's pilot, while it drives a craft.
+    pub const fn pilot(&self) -> Option<&Pilot> {
+        self.pilot.as_ref()
+    }
+
+    /// The craft's height over the flight floor, when known.
+    pub const fn craft_height(&self) -> Option<f32> {
+        self.craft_height
+    }
+
+    fn pilot_waiting(&self) -> bool {
+        self.pilot_out.is_some_and(|p| p.waiting)
+    }
+
+    /// Whether the agent's craft is down (on foot, a ground vehicle or a boat always is): its pilot says it touched
+    /// down, else it is within 3 m of the flight floor and slow, else (no floor known) it is still.
+    fn craft_down(&self) -> bool {
+        let Some(c) = self.craft else {
+            return true;
+        };
+        if !c.kind.flies() {
+            return true;
+        }
+        if let Some(p) = self.pilot_out {
+            return p.on_ground;
+        }
+        match self.craft_height {
+            Some(h) => h < 3.0 && c.vel.length() < 2.0,
+            None => c.vel.length() < 1.0,
+        }
+    }
+
+    /// The pilot's task from the executor's state.
+    fn pilot_task(&self, c: &CraftState, goal: Option<Vec3>) -> PilotTask {
+        let leg = self
+            .current_leg()
+            .filter(|l| l.mode.in_vehicle() && l.role == Some(SeatRole::Driver));
+        match (self.phase, leg) {
+            (LegPhase::Moving | LegPhase::Idle, Some(l)) if !l.points.is_empty() => {
+                let n = l.points.len();
+                let i = self.wp.min(n - 1);
+                PilotTask::Follow {
+                    wp: l.points[i].pos,
+                    next: l.points.get(i + 1).map(|w| w.pos),
+                    end: l.end,
+                    last: i + 1 >= n,
+                    speed: self.leg_speed(l),
+                }
+            }
+            (LegPhase::Dismounting, Some(l)) => match (c.kind, l.exit) {
+                (_, LegTransition::Parachute { .. }) => PilotTask::Follow {
+                    wp: l.end,
+                    next: None,
+                    end: l.end,
+                    last: true,
+                    speed: self.leg_speed(l),
+                },
+                (CraftKind::Boat, LegTransition::Dock { .. }) => PilotTask::Hold,
+                (CraftKind::Boat, _) => PilotTask::Beach { at: l.end },
+                (_, _) if self.abandon_ride => PilotTask::Land { at: c.pos },
+                (_, _) => PilotTask::Land { at: l.end },
+            },
+            _ => {
+                let around = self.seat_leg_end().or(goal).unwrap_or(c.pos);
+                match c.kind {
+                    CraftKind::Boat => PilotTask::Hold,
+                    // An armed pilot, or one with a crew aboard (door gunners), stays up over the objective; a
+                    // pilot alone puts down where it is and gets out.
+                    CraftKind::Heli if self.keep_seat || c.crew > 1 => PilotTask::Loiter { around },
+                    CraftKind::Heli => PilotTask::Land { at: c.pos },
+                    CraftKind::Plane => PilotTask::Loiter { around },
+                }
+            }
+        }
+    }
+
+    /// Where the last vehicle leg the agent drove ends (the current plan's), if any.
+    fn seat_leg_end(&self) -> Option<Vec3> {
+        self.plan.as_ref().and_then(|p| {
+            p.legs
+                .iter()
+                .rev()
+                .find(|l| l.mode.in_vehicle() && l.role == Some(SeatRole::Driver))
+                .map(|l| l.end)
+        })
+    }
+
+    /// The pilot's tick (round BOT-15): a seated driver of a helicopter, aeroplane or boat whose craft the host
+    /// reported flies or steers it; its axes replace the leg's direction-only ones, and it may raise the gear,
+    /// release a bomb or bail out.
+    fn fly(
+        &mut self,
+        nav: &dyn NavWorld,
+        a: &LegAgent,
+        goal: Option<Vec3>,
+        out: &mut AgentIntents,
+    ) {
+        let craft = match self.craft {
+            Some(c) if a.in_vehicle && self.seated.is_some() => c,
+            _ => {
+                self.pilot = None;
+                self.pilot_out = None;
+                self.craft_height = None;
+                return;
+            }
+        };
+        self.craft_height = nav
+            .air_floor(craft.pos.x, craft.pos.y)
+            .filter(|f| f.is_finite())
+            .map(|f| craft.pos.z - f);
+        let vehicle_leg = self
+            .current_leg()
+            .filter(|l| l.mode.in_vehicle())
+            .map(|l| (l.role, l.mode))
+            .or_else(|| self.seat_leg());
+        let driven = matches!(
+            vehicle_leg,
+            Some((
+                Some(SeatRole::Driver),
+                LegMode::Heli | LegMode::Plane | LegMode::Boat
+            ))
+        );
+        if !driven {
+            self.pilot = None;
+            self.pilot_out = None;
+            return;
+        }
+        let kind = craft.kind;
+        if self.pilot.as_ref().is_none_or(|p| p.kind != kind) {
+            self.pilot = Some(Pilot::new(kind, self.pilot_seed, self.pilot_skill));
+        }
+        let task = self.pilot_task(&craft, goal);
+        let dt = 1.0 / self.tuning.tick_hz.max(1) as f32;
+        let target = self.pilot_target;
+        let keep = self.keep_seat;
+        let Some(pilot) = self.pilot.as_mut() else {
+            return;
+        };
+        let floor = |x: f32, y: f32| nav.air_floor(x, y);
+        let po = pilot.tick(&craft, task, target, keep, &floor, dt);
+        out.vehicle_controls = po.axes;
+        out.locomotion.gear_up = po.gear_up;
+        if po.release {
+            self.release_ticks = 4;
+        }
+        if self.release_ticks > 0 {
+            self.release_ticks -= 1;
+            out.engagement.countermeasure = true;
+        }
+        if po.bail {
+            out.seat_command = SeatCommand::Dismount;
+            out.locomotion.deploy_chute = true;
+            self.falling = true;
+            self.abandon_ride = true;
+            self.phase = LegPhase::Dismounting;
+        }
+        self.pilot_out = Some(po);
     }
 
     /// The agent landed from a fall (the host reports it on the ground): parachute legs end.
@@ -1190,11 +1442,16 @@ mod tests {
         foot_only_plans: u32,
         /// Plans board the jeep's passenger seat (1) instead of the driver's.
         passenger: bool,
+        /// The vehicle legs' mode (`None`: ground); a flying world has a flat air floor at 0 (round BOT-15).
+        craft: Option<LegMode>,
     }
 
     impl NavWorld for JeepWorld {
         fn is_traversable(&self, _p: Vec3, _d: nemesis_proto::LocomotionDomain) -> bool {
             true
+        }
+        fn air_floor(&self, _x: f32, _y: f32) -> Option<f32> {
+            self.craft.map(|_| 0.0)
         }
         fn find_path(
             &self,
@@ -1222,7 +1479,7 @@ mod tests {
                     return Ok(NavPlan {
                         id: nemesis_nav::PlanId(2),
                         legs: vec![NavLeg {
-                            mode: LegMode::Ground,
+                            mode: self.craft.unwrap_or(LegMode::Ground),
                             vehicle: Some(EntityId::new(7, 0)),
                             seat: Some(seat),
                             role: Some(role),
@@ -1295,7 +1552,12 @@ mod tests {
                     NavLeg {
                         seat: Some(seat),
                         role: Some(role),
-                        ..leg(LegMode::Ground, req.goal, board, LegTransition::None)
+                        ..leg(
+                            self.craft.unwrap_or(LegMode::Ground),
+                            req.goal,
+                            board,
+                            LegTransition::None,
+                        )
                     },
                 ]
             };
@@ -1547,6 +1809,68 @@ mod tests {
                 assert!(dismounted, "unarmed: {:?}", ex.stats);
             }
         }
+    }
+
+    /// Round BOT-15: a bot that boards a helicopter's pilot seat flies the leg through the pilot (the craft model
+    /// stands in for the game), lands near the goal and only then gets out; it never touches the floor in flight.
+    #[test]
+    fn a_heli_driver_flies_the_leg_lands_and_gets_out() {
+        use crate::flight_sim::HeliSim;
+        let mut nav = JeepWorld {
+            craft: Some(LegMode::Heli),
+            ..JeepWorld::default()
+        };
+        let mut ex = LegExecutor::default();
+        ex.set_pilot_hands(11, 0.5);
+        let mut a = LegAgent {
+            agent: AgentId::new(0, 0),
+            entity: EntityId::new(0, 0),
+            faction: FactionId(1),
+            pos: Vec3::ZERO,
+            vel: Vec3::ZERO,
+            yaw: 0.0,
+            in_vehicle: false,
+            profile: NavAgentProfile::default(),
+        };
+        let goal = Vec3::new(400.0, 0.0, 0.0);
+        let mut sim: Option<HeliSim> = None;
+        let (mut top, mut out_at) = (0.0f32, None);
+        for t in 1..9000u64 {
+            ex.set_craft(sim.as_ref().filter(|_| a.in_vehicle).map(HeliSim::state));
+            let mut out = AgentIntents::default();
+            let _ = ex.tick(&mut nav, &a, Some(goal), Tick(t), &NoOverlay, &mut out);
+            match out.seat_command {
+                SeatCommand::Mount { .. } if !a.in_vehicle && out_at.is_none() => {
+                    a.in_vehicle = true;
+                    sim = Some(HeliSim::new(a.pos, 0.0));
+                }
+                SeatCommand::Dismount if a.in_vehicle => {
+                    a.in_vehicle = false;
+                    out_at = Some(a.pos);
+                    break;
+                }
+                _ => {}
+            }
+            if let (true, Some(h)) = (a.in_vehicle, sim.as_mut()) {
+                h.step(&out.vehicle_controls, 1.0 / 30.0);
+                assert!(!h.crashed, "crashed at {:?} (t {t})", h.st.pos);
+                a.pos = h.st.pos;
+                a.yaw = h.st.yaw;
+                top = top.max(h.st.pos.z);
+            } else {
+                let step = out
+                    .locomotion
+                    .move_dir
+                    .normalize_or_zero()
+                    .scale(out.locomotion.desired_speed.min(8.0) / 30.0);
+                a.pos = a.pos + step;
+            }
+        }
+        let at = out_at.unwrap_or_else(|| panic!("never got out; at {:?}, {:?}", a.pos, ex.stats));
+        assert!(top > 20.0, "never climbed: top {top}");
+        assert!(at.z < 1.0, "got out in the air at {at:?}");
+        let flat = Vec3::new(at.x - goal.x, at.y - goal.y, 0.0).length();
+        assert!(flat < 60.0, "landed {flat} m from the goal at {at:?}");
     }
 
     /// Round BOT-MODES (BOT-45b live): a seated driver whose decision drops its goal (a lost contact) still counts as

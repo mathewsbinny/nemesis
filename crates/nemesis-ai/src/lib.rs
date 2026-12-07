@@ -9,6 +9,8 @@ pub mod commander;
 pub mod concealment;
 pub mod decision;
 pub mod domains;
+pub mod flight;
+pub mod flight_sim;
 pub mod game_squad;
 pub mod hunt;
 pub mod influence;
@@ -49,6 +51,10 @@ pub use decision::{Brain, TaskNode, TaskStatus, UtilityArbitrator, UtilityScore}
 pub use domains::{
     AgentRole, FixedWingState, drive_fixed_wing, drive_naval_craft, drive_rotary_wing,
     evaluate_kit_support, evaluate_parachute_drop,
+};
+pub use flight::{
+    CraftKind, CraftState, Pilot, PilotHands, PilotOutput, PilotPhase, PilotStats, PilotTarget,
+    PilotTask,
 };
 pub use game_squad::{
     BotNeeds, ClaimOutcome, ComplianceTracker, FollowerChoice, FollowerSituation, GameSquad,

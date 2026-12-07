@@ -269,6 +269,10 @@ pub struct TacticalAgentManager {
     seat_eyes: BTreeMap<EntityId, SeatEye>,
     /// Seated agents whose seat has a gun of its own (round BOT-45b; the host's reading).
     seat_guns: std::collections::BTreeSet<EntityId>,
+    /// Each seated agent's craft (round BOT-15): the vehicle's attitude, velocity and seats from the host.
+    crafts: BTreeMap<EntityId, crate::flight::CraftState>,
+    /// Each piloting agent's last pilot output and its axis-sign flips so far, by entity (round BOT-15).
+    pilots: BTreeMap<EntityId, (crate::flight::PilotOutput, u32)>,
     /// Armed drivers' overwatch (round BOT-45b).
     overwatch_tuning: OverwatchTuning,
     /// The human's grass settings (where grass is drawn, so where it conceals).
@@ -358,6 +362,8 @@ impl TacticalAgentManager {
             concealment: None,
             seat_eyes: BTreeMap::new(),
             seat_guns: std::collections::BTreeSet::new(),
+            crafts: BTreeMap::new(),
+            pilots: BTreeMap::new(),
             overwatch_tuning: OverwatchTuning::default(),
             grass_view: GrassView::default(),
             cues: BTreeMap::new(),
@@ -463,6 +469,29 @@ impl TacticalAgentManager {
                 self.seat_eyes.remove(&entity);
             }
         }
+    }
+
+    /// The craft a seated agent sits in (round BOT-15): its vehicle's measured state, which a driver of a
+    /// helicopter, aeroplane or boat flies or steers with its own pilot (`crate::flight`); `None` forgets it.
+    pub fn set_craft(&mut self, entity: EntityId, craft: Option<crate::flight::CraftState>) {
+        match craft {
+            Some(c) => {
+                self.crafts.insert(entity, c);
+            }
+            None => {
+                self.crafts.remove(&entity);
+            }
+        }
+    }
+
+    /// What an agent's pilot did on its last tick, by the agent's entity, while it drives a craft.
+    pub fn pilot_output_of(&self, entity: EntityId) -> Option<crate::flight::PilotOutput> {
+        self.pilots.get(&entity).map(|p| p.0)
+    }
+
+    /// How many times an agent's pilot flipped an attitude axis's sign (telemetry; 0 when not piloting).
+    pub fn pilot_flips_of(&self, entity: EntityId) -> u32 {
+        self.pilots.get(&entity).map_or(0, |p| p.1)
     }
 
     /// Whether a seated agent's seat has a gun of its own (round BOT-45b): a tank's main gun, a gunner's ring. Such
@@ -1691,6 +1720,21 @@ impl AgentController for TacticalAgentManager {
             |p| p.to_skill_profile(),
         );
         let readiness = perf_profile.map_or(0.5, |p| p.effective_readiness());
+        // A pilot's hands follow the bot's skill (round BOT-15).
+        let pilot_skill = perf_profile.map_or_else(
+            || match self
+                .skill_overrides
+                .get(&agent.agent_id.index())
+                .copied()
+                .unwrap_or(SkillTier::Regular)
+            {
+                SkillTier::Recruit => 0.2,
+                SkillTier::Regular => 0.45,
+                SkillTier::Veteran => 0.65,
+                SkillTier::Elite => 0.85,
+            },
+            |p| p.effective_skill(),
+        );
         // The mode's behaviour band and information rules for this bot's team (round BOT-34).
         let mode_band = self.mode_profile(my_faction);
         let st = self
@@ -2447,6 +2491,32 @@ impl AgentController for TacticalAgentManager {
             if in_vehicle && primary.is_some_and(|p| p.currently_visible) {
                 st.legs.hold_for_fight();
             }
+            // The craft and the pilot's view of the fight (round BOT-15): only the agent's own contact, its velocity
+            // only while seen; it flies if it is well above the flight floor (as a player sees an aircraft).
+            st.legs.set_craft(
+                in_vehicle
+                    .then(|| self.crafts.get(&agent.entity_id).copied())
+                    .flatten(),
+            );
+            st.legs.set_pilot_hands(
+                u64::from(agent.agent_id.index()).wrapping_mul(0x9E37_79B9) ^ 0x15,
+                pilot_skill,
+            );
+            let nav_ref = self.nav_world.as_deref();
+            st.legs.set_pilot_target(primary.map(|p| {
+                let floor =
+                    nav_ref.and_then(|n| n.air_floor(p.last_known_pos.x, p.last_known_pos.y));
+                crate::flight::PilotTarget {
+                    pos: p.last_known_pos,
+                    vel: if p.currently_visible {
+                        p.last_known_vel
+                    } else {
+                        Vec3::ZERO
+                    },
+                    visible: p.currently_visible,
+                    air: floor.is_some_and(|f| p.last_known_pos.z - f > 15.0),
+                }
+            }));
             // Armed seats (round BOT-45b): the crew keeps its vehicle; an armed rider stays while a teammate drives;
             // an armed driver parked with nothing in sight moves to a vantage point over its objective.
             // A manned emplacement is a gun of its own too (round BOT-MODES-2: the leg executor's off-plan seat
@@ -2539,6 +2609,19 @@ impl AgentController for TacticalAgentManager {
                 let _ = st
                     .legs
                     .tick(nw, &leg_agent, nav_goal, world.tick, &overlay, &mut intents);
+            }
+            // A pilot fires its craft's own gun only with the nose on the target (round BOT-15).
+            match st.legs.pilot_output().copied() {
+                Some(po) => {
+                    if armed_seat && !po.aligned {
+                        intents.engagement.fire_primary = false;
+                    }
+                    let flips = st.legs.pilot().map_or(0, |p| p.stats.sign_flips);
+                    self.pilots.insert(agent.entity_id, (po, flips));
+                }
+                None => {
+                    self.pilots.remove(&agent.entity_id);
+                }
             }
             // Stamp the new plan's foot route for the next squads' crowding cost.
             if st.legs.stats.plans != plans_before
