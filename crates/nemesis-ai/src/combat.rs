@@ -2270,6 +2270,9 @@ impl AgentController for TacticalAgentManager {
                 in_vehicle,
                 profile,
             };
+            if in_vehicle && primary.is_some_and(|p| p.currently_visible) {
+                st.legs.hold_for_fight();
+            }
             st.legs.tuning.foot_speed = f32::max(desired_speed, 1.0);
             let plans_before = st.legs.stats.plans;
             if let Some(nw) = self.nav_world.as_deref_mut() {

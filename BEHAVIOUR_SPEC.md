@@ -311,7 +311,9 @@ parameters for these systems, not as neural networks.
   host turns the agent's aim into the seat's turret rotors (battlefield-opfor `turret.rs`).
 - **Built (round BOT-45):** seated sight (3.1): the seat's eye and gun facing from the host, the ray leaving the
   hull. A seated agent aims from its seat eye (the gun's pivot): aimed from the hull's feet, a tank's gun 3 m up laid
-  its shells over infantry at 15 m (MP_005 live: aim pitch +0.09 where the gun needed about -0.09). Before it, BOT-16's MP_005 runs had 0 kills from vehicle seats and seated bots saw a target in 0-2% of
+  its shells over infantry at 15 m (MP_005 live: aim pitch +0.09 where the gun needed about -0.09). A seated crew
+  that stops to fight is not stuck: BOT-38's stall rule (out after 15 s without 5 m of progress) restarts while the
+  agent has a visible threat (MP_005 live: crews boarded, stopped to shoot and were all out 15 s later). Before it, BOT-16's MP_005 runs had 0 kills from vehicle seats and seated bots saw a target in 0-2% of
   samples.
 - **Planned:** passenger boarding of moving vehicles, vehicle choice, flying and sailing, combined arms (when to
   take, crew and leave each vehicle, escorts, bail-out).

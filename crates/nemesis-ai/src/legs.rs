@@ -555,6 +555,12 @@ impl LegExecutor {
         }
     }
 
+    /// The seated agent is fighting (round BOT-45): a crew that stops to fight is not stuck, so the stall window
+    /// starts again. MP_005 live: crews boarded, stopped to shoot and were all out 15 s later.
+    pub fn hold_for_fight(&mut self) {
+        self.stall_window = None;
+    }
+
     /// Whether the agent's vehicle moved less than `ride_stall_m` over the last `ride_stall_ticks` while the agent
     /// sat on a vehicle leg (not boarding, getting out or falling).
     fn vehicle_stalled(&mut self, a: &LegAgent, now: Tick) -> bool {
@@ -1226,5 +1232,46 @@ mod tests {
         assert_eq!(ex.stats.ride_stalls, 1, "{:?}", ex.stats);
         assert!(nav.foot_only_plans >= 1, "{:?}", ex.stats);
         assert!(a.pos.x > 30.0, "still at the jeep: {:?}", a.pos);
+    }
+
+    /// Round BOT-45: a crew that has stopped to fight stays aboard.
+    #[test]
+    fn a_fighting_crew_is_not_stalled() {
+        let mut nav = JeepWorld::default();
+        let mut ex = LegExecutor::default();
+        let mut a = LegAgent {
+            agent: AgentId::new(0, 0),
+            entity: EntityId::new(0, 0),
+            faction: FactionId(1),
+            pos: Vec3::ZERO,
+            vel: Vec3::ZERO,
+            yaw: 0.0,
+            in_vehicle: false,
+            profile: NavAgentProfile::default(),
+        };
+        let goal = Vec3::new(40.0, 0.0, 0.0);
+        let mut left = false;
+        for t in 1..1500u64 {
+            let mut out = AgentIntents::default();
+            if a.in_vehicle {
+                ex.hold_for_fight();
+            }
+            let _ = ex.tick(&mut nav, &a, Some(goal), Tick(t), &NoOverlay, &mut out);
+            match out.seat_command {
+                SeatCommand::Mount { .. } if !a.in_vehicle => a.in_vehicle = true,
+                SeatCommand::Dismount if a.in_vehicle => left = true,
+                _ => {}
+            }
+            if !a.in_vehicle {
+                let step = out
+                    .locomotion
+                    .move_dir
+                    .normalize_or_zero()
+                    .scale(out.locomotion.desired_speed / 30.0);
+                a.pos = a.pos + step;
+            }
+        }
+        assert!(a.in_vehicle && !left, "{:?}", ex.stats);
+        assert_eq!(ex.stats.ride_stalls, 0, "{:?}", ex.stats);
     }
 }
