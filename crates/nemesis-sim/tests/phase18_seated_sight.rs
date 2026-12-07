@@ -209,6 +209,6 @@ fn a_seated_gun_aims_from_itself() {
         target_x: 15.0,
         ..case(vec![hull()], true)
     };
-    let (_, aim) = run(c, 150).expect("seen");
-    assert!(aim.z < -0.2, "aim {aim:?}");
+    let aim = run(c, 150).map(|r| r.1);
+    assert!(aim.is_some_and(|a| a.z < -0.2), "aim {aim:?}");
 }
