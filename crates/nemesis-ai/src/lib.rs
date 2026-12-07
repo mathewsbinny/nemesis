@@ -94,8 +94,9 @@ pub use motor::{
 pub use objective_use::{UseBoard, UseKind, UsePoint, UseSeeker, UseStats, UseStep, UseTuning};
 pub use overwatch::{Overwatch, OverwatchTuning, OverwatchView};
 pub use perception::{
-    BeliefState, ContactRecord, ContactSource, Detection, DetectionConfig, PerceptionContext,
-    SeatEye, SensorConfig, Stance, TargetCue, leave_solid,
+    BeliefState, CALLOUT_AWARENESS_CAP, ContactRecord, ContactSource, Detection, DetectionConfig,
+    ENGAGE_AWARENESS, HEAR_AWARENESS_CAP, PerceptionContext, SeatEye, SensorConfig, Stance,
+    TargetActs, TargetCue, leave_solid,
 };
 pub use perch::{PerchBoard, PerchState, PerchTuning, RelocateReason, seed_perch_memory};
 pub use spread::{

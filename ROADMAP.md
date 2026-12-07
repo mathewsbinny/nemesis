@@ -180,14 +180,14 @@
 ### 11.3 Focused vs. Peripheral FOV & Continuous Visual Awareness (`nemesis-ai`)
 - [ ] Extend `SensorConfig` with horizontal focused FOV (`~100°`), wider peripheral band (`~150°`), and vertical up/down FOV limits (zero vision behind the agent).
 - [ ] Restrict peripheral band detection strictly to moving or firing targets (stationary crouched targets in peripheral vision are ignored).
-- [ ] Replace binary instant spotting with continuous per-contact `awareness` (`0.0 -> 1.0`) buildup rate scaled by distance, angular proximity to view center, target movement/sprinting/firing, and crouched posture penalty.
-- [ ] Decay `awareness` continuously when a target leaves LOS or FOV; require `awareness >= 1.0` before a contact is eligible for weapon engagement.
+- [x] Replace binary instant spotting with continuous per-contact `awareness` (`0.0 -> 1.0`) buildup rate scaled by distance, angular proximity to view center, target movement/sprinting/firing, and crouched posture penalty.
+- [x] Decay `awareness` continuously when a target leaves LOS or FOV; require `awareness >= 1.0` before a contact is eligible for weapon engagement.
 
 ### 11.4 Hard Anti-Wallhack Awareness Caps (`nemesis-ai`)
-- [ ] Cap sound-only awareness strictly at `<= 0.75` (`HEAR_AWARENESS_CAP`) with distance-proportional positional noise — allows turning/investigating, **never** shooting from sound alone.
-- [ ] Cap teammate/squad callout awareness strictly at `<= 0.60` (`CALLOUT_AWARENESS_CAP`) — allows orienting/flanking, **never** blind-firing on radio reports alone.
-- [ ] Enforce memory-only contact rules: last-seen positions may drive looking, searching, flanking, or area ordnance/grenades, **never** direct-fire engagement without live LOS + `awareness >= 1.0`.
-- [ ] Add headless anti-wallhack regression tests verifying bots never fire at occluded, sound-only, callout-only, or memory-only contacts.
+- [x] Cap sound-only awareness strictly at `<= 0.75` (`HEAR_AWARENESS_CAP`) with distance-proportional positional noise — allows turning/investigating, **never** shooting from sound alone.
+- [x] Cap teammate/squad callout awareness strictly at `<= 0.60` (`CALLOUT_AWARENESS_CAP`) — allows orienting/flanking, **never** blind-firing on radio reports alone.
+- [x] Enforce memory-only contact rules: last-seen positions may drive looking, searching, flanking, or area ordnance/grenades, **never** direct-fire engagement without live LOS + `awareness >= 1.0`.
+- [x] Add headless anti-wallhack regression tests verifying bots never fire at occluded, sound-only, callout-only, or memory-only contacts.
 
 ### 11.5 Turn-Swing Aim Error, Tracking Lag & Performance Profiles (`nemesis-ai`)
 - [ ] Upgrade `Aimer` with turn-swing error (`aim_swing` proportional to angular turn required on target acquisition), exponential settling (`aim_settle`) down to a hard non-zero `aim_floor`, hard `turn_rate` cap, and moving-target `track_lag` so bots cannot snap-180 or laser-track strafing players.

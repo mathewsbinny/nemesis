@@ -96,7 +96,7 @@ pub fn drive_fixed_wing(
         intents.intent.intent = HighLevelIntent::Engage;
         intents.intent.target_pos = t.last_known_pos;
         intents.intent.target_entity = Some(t.entity_id);
-        if forward_align > 0.92 && state.pos.distance(t.last_known_pos) < 180.0 {
+        if t.engageable() && forward_align > 0.92 && state.pos.distance(t.last_known_pos) < 180.0 {
             intents.engagement.fire_primary = true;
         }
     } else {
@@ -138,7 +138,7 @@ pub fn drive_rotary_wing(
         intents.aim.aim_dir = aim;
         intents.intent.intent = HighLevelIntent::Engage;
         intents.intent.target_entity = Some(t.entity_id);
-        if t.currently_visible {
+        if t.engageable() {
             intents.engagement.fire_primary = true;
         }
     } else {

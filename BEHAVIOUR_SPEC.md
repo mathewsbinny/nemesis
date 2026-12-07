@@ -61,17 +61,27 @@ human in that seat.
 ### 3.1 Sight — built
 - Line of sight, field of view and range gate every observation. Rays pass only through see-through material;
   opaque cover blocks them.
-- Seeing is not instant. Each observer–target pair fills a **detection meter**. The fill time grows with distance
-  and with the angle off the centre of view (a narrow central cone sees fastest), and shrinks with the target's
-  exposure. Reaction to a fully exposed target in the central cone is about 0.1 s.
+- Seeing is not instant. Each observer–target pair fills a **detection meter** (the contact's **awareness**,
+  0.0 -> 1.0; ROADMAP 11.3, round BOT-17-18). The fill time grows with distance and with the angle off the centre of
+  view (a narrow central cone sees fastest), and shrinks with the target's exposure. A crouched or prone target fills
+  it slower (rate x0.8 / x0.6, in the open too); a moving, sprinting or firing one faster (x1.25 / x1.5, x2). No cue
+  makes it faster than the reaction to a fully exposed target in the central cone, about 0.1 s.
+- A target whose meter passes 0.35 is **noticed**: a contact below full awareness the agent may turn to, never one
+  it fires at or calls out.
 - **Concealment.** A per-level concealment grid (ground cover height and density, foliage volumes) slows the meter:
   the target's stance against the grass height where it stands, and grass on the last 8 m of the sight line. It
   only applies within the human's grass draw distance (the host provides it), so hiding works the same in both
   directions.
 - **Cues that cut concealment:** movement, sprinting, firing, a team spot marker on the target, and the target
   having just hit the observer.
-- A contact unseen for about 1 s is **lost**: the agent keeps a last-known position and may fire suppressively at
-  it for up to 3 s.
+- A contact unseen for about 1 s is **lost**: the meter drains over that second and the remembered contact's
+  awareness keeps falling every tick until it is forgotten. The last-known position drives looking, searching and
+  flanking only.
+- **Engagement gate (ROADMAP 11.3 / 11.4).** Direct fire needs live sight and awareness 1.0
+  (`ContactRecord::engageable`), on foot, in seats and in aircraft. Remembered, heard, hit-by and called-out contacts
+  are never fired at; a squad's suppress order moves the agent to its firing spot but does not fire blind at the
+  area (before round BOT-17-18: 3 s of fire at a lost contact's last-known place, and fire at a suppress order's
+  area).
 - **Seated sight (round BOT-45).** A seated agent looks from its seat: the host's measurement of the seat's gun or
   camera when it has one (`SeatEye`, `TacticalAgentManager::set_seat_eye`), else 1.8 m over its position (a seat is
   not a stance). Its view cone turns with the gun, not with the aim it wishes: a turret still traversing has not
@@ -84,7 +94,10 @@ human in that seat.
   weaker peripheral vision).
 
 ### 3.2 Hearing — partly built
-- **Built:** a hearing range per agent.
+- **Built:** a hearing range per agent. A heard contact's awareness is capped at 0.75 (`HEAR_AWARENESS_CAP`) and its
+  place carries an error of 15% of the distance (at most 25 m, never zero): enough to turn and investigate, never to
+  shoot. Being hit by an unseen attacker is treated the same (a damage direction, 20% error). Deterministic per
+  observer, source and tick.
 - **Planned:** sounds become fuzzy cues. Footsteps (by stance and speed), gunfire (suppressed or not), explosions
   and vehicles give a bearing and a rough range with error, not a position. The agent investigates (approaches,
   checks corners) and then forgets. Where the host's game shows every player a cue (for example, a minimap marker for
@@ -102,7 +115,8 @@ human in that seat.
 ## 4. Knowledge sharing
 
 - **Built:** a unit's situation picture is fused only from its members' reports; orders and reports travel through
-  the command graph with tick-stamped delivery.
+  the command graph with tick-stamped delivery. A teammate's report reaches an agent at awareness 0.60 at most
+  (`CALLOUT_AWARENESS_CAP`): orient and flank, never blind-fire.
 - **Planned (no hive mind):** information reaches squadmates only through a **callout**, with a short delay, to
   agents in earshot or on the squad radio. Reports to the commander take longer. Knowledge decays. Callouts are also
   what the host plays as voice lines, so what the player hears is what the bots learn.
@@ -112,7 +126,7 @@ human in that seat.
 ## 5. Individual combat
 
 - **Built:** target selection by threat; an aimer with spread and settle time that grow with concealment; first-shot
-  handling; suppressive fire at lost contacts.
+  handling. No fire at lost, heard or reported contacts (§3.1 engagement gate).
 - **Built — fire discipline (round BOT-40):**
   - the aim line runs from the shooter's eye (1.6 / 1.0 / 0.35 m standing / crouched / prone) to the target's body
     (1.2 / 0.8 / 0.25 m by the target's posture while it is seen), not from feet to feet;
@@ -184,7 +198,8 @@ human in that seat.
   choice, BOT-14); the bots act the same either way: a sim run with bot leaders' orders shown and one without give
   identical state hashes.
 - **Planned — fire and manoeuvre:**
-  - a base of fire suppresses known or probable positions;
+  - a base of fire suppresses positions its members can see (no blind fire at remembered or reported places:
+    §3.1 engagement gate; area ordnance and grenades may use them);
   - a manoeuvre element bounds between cover;
   - an overwatch covers whoever is moving;
   - timing is coordinated through callouts;

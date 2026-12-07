@@ -1979,7 +1979,12 @@ impl AgentController for TacticalAgentManager {
             && let (Some(sender), Some(recipient)) = (agent_node_id, parent_squad_id)
         {
             for rec in st.belief.contacts() {
-                if rec.source != ContactSource::Report && rec.last_sensed_tick == world.tick {
+                // Noticed-only sightings (awareness below 1.0) are not called out (ROADMAP 11.3).
+                let noticed_only = rec.source == ContactSource::Visual && !rec.currently_visible;
+                if rec.source != ContactSource::Report
+                    && !noticed_only
+                    && rec.last_sensed_tick == world.tick
+                {
                     self.command_graph.send_report(Report {
                         sender,
                         recipient,
@@ -2344,12 +2349,6 @@ impl AgentController for TacticalAgentManager {
                 det.aim_spread_per_conc,
                 det.settle_s_per_conc,
             );
-            // A target lost from sight is suppressed where it was last seen, for a while.
-            let lost_age_s =
-                world.tick.0.saturating_sub(threat.last_sensed_tick.0) as f32 * world.dt_seconds;
-            let suppress_lost = !threat.currently_visible
-                && threat.source == ContactSource::Visual
-                && lost_age_s <= det.lost_suppress_s;
             let lead_vel = if threat.currently_visible {
                 threat.last_known_vel
             } else {
@@ -2416,17 +2415,16 @@ impl AgentController for TacticalAgentManager {
             };
             intents.engagement.zoom = zoom;
 
-            let suppress_order = matches!(
-                active_order.map(|o| o.mission),
-                Some(MissionType::SuppressArea { .. })
-            );
             let in_range = st.weapon.game.is_none_or(|g| g.infinite)
                 || my_pos.distance(threat.last_known_pos) <= LIMITED_AMMO_FIRE_M;
             // Hidden in cover (round BOT-44): no shots into the cover's own wall; peeks fire.
             let hidden_in_cover = nav_cover
                 && chosen_intent == TacticalIntent::TakeCover
                 && st.cover.phase == CoverPhase::Hidden;
-            if (threat.currently_visible || suppress_order || suppress_lost)
+            // Direct fire only at a contact in live sight with full awareness (ROADMAP 11.3 / 11.4): a lost, heard,
+            // hit-by, called-out or only noticed contact, and a suppress order's area, draw looks and moves, not
+            // shots (before: 3 s of fire at a lost contact's last-known place and at a suppress order's area).
+            if threat.engageable()
                 && !hidden_in_cover
                 && in_range
                 && allowed_to_fire
