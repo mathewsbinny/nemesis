@@ -177,6 +177,12 @@ human in that seat.
 - **Built:** fix-and-flank and role allocation; cover-slot deconfliction; game squads mirrored from the host. Only a
   squad's own leader can order it; a human leader's order overrides the team plan; a bot leader hands the lead to a
   human who joins (host switch). Each team has a request board (medic, ammo, repair, ride).
+- **Built — communications (BOT-11):** a bot's spot (an enemy it sees that its team has not spotted, at most one
+  every 3 s per bot, none on Hardcore), its new requests and its claims of requests ("let me heal") are events the
+  host takes (`take_comms_events`). Spots the game shows a team (a human's, auto-spot) come back through
+  `observe_spot` and count like the team's own. The host shows these the game's way or not at all (the display
+  choice, BOT-14); the bots act the same either way: a sim run with bot leaders' orders shown and one without give
+  identical state hashes.
 - **Planned — fire and manoeuvre:**
   - a base of fire suppresses known or probable positions;
   - a manoeuvre element bounds between cover;

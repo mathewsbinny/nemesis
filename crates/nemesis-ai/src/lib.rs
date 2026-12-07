@@ -6,6 +6,7 @@ pub mod channels;
 pub mod combat;
 pub mod command;
 pub mod commander;
+pub mod comms;
 pub mod concealment;
 pub mod cover;
 pub mod decision;
@@ -44,6 +45,7 @@ pub use commander::{
     Tasking, TeamPlan, TeamScore, UnitTask, ZoneAssessment, plan_forces, posture,
     rank_zones_in_mode,
 };
+pub use comms::{CommsEvent, CommsState, CommsTuning};
 pub use concealment::{
     ConcealmentGrid, ConcealmentParts, FoliageVolume, GrassView, GroundCover, SightLine,
     concealment,

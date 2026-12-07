@@ -19,6 +19,7 @@ use crate::commander::{
     ChargeState, CommanderConfig, CommanderInput, ForceUnit, ModeState, Tasking, TeamPlan,
     plan_forces,
 };
+use crate::comms::{CommsEvent, CommsState, CommsTuning};
 use crate::concealment::{ConcealmentGrid, GrassView};
 use crate::cover::{
     CoverEnd, CoverEvent, CoverOrder, CoverPhase, CoverSource, CoverSpot, CoverState, CoverStats,
@@ -331,6 +332,8 @@ pub struct TacticalAgentManager {
     /// Targets each team spotted, and when (swapped in `begin_tick`).
     team_spots: BTreeMap<FactionId, BTreeMap<EntityId, Tick>>,
     next_spots: BTreeMap<FactionId, BTreeMap<EntityId, Tick>>,
+    /// Communications for the host to show or not (round BOT-11; [`crate::comms`]).
+    comms: CommsState,
     /// The game mode's state as the host reports it (round BOT-35; `None`: no mode input).
     mode_state: Option<ModeState>,
     /// Objectives already seen destroyed (their squad orders were invalidated once).
@@ -422,6 +425,7 @@ impl TacticalAgentManager {
             next_cues: BTreeMap::new(),
             team_spots: BTreeMap::new(),
             next_spots: BTreeMap::new(),
+            comms: CommsState::default(),
             mode_state: None,
             destroyed_seen: std::collections::BTreeSet::new(),
             team_plans: BTreeMap::new(),
@@ -911,6 +915,35 @@ impl TacticalAgentManager {
     /// The cover events since the last call (round BOT-44; at most the last 4096 are kept).
     pub fn take_cover_events(&mut self) -> Vec<AgentCoverEvent> {
         std::mem::take(&mut self.cover_events)
+    }
+
+    /// The bots' communications since the last call (round BOT-11): spots, requests, acknowledgements. The host
+    /// shows them the game's way or not at all; the bots act the same either way.
+    pub fn take_comms_events(&mut self) -> Vec<CommsEvent> {
+        std::mem::take(&mut self.comms.events)
+    }
+
+    pub fn set_comms_tuning(&mut self, tuning: CommsTuning) {
+        self.comms.tuning = tuning;
+    }
+
+    pub fn comms_tuning(&self) -> &CommsTuning {
+        &self.comms.tuning
+    }
+
+    /// A spot the game shows `faction` (a human's, the game's auto-spot when zoomed, or a bot's own echoed back):
+    /// from the next tick the spotted target counts as spotted for that team, exactly as a player of that team
+    /// sees it on the minimap (BOT-11; not omniscient: only what the team's spot markers show).
+    pub fn observe_spot(&mut self, faction: FactionId, target: EntityId, tick: Tick) {
+        let spots = self.next_spots.entry(faction).or_default();
+        let t = spots.entry(target).or_insert(tick);
+        if tick.0 > t.0 {
+            *t = tick;
+        }
+    }
+
+    fn push_comms(&mut self, e: CommsEvent) {
+        self.comms.push(e);
     }
 
     /// The runtime blocks the stuck ladder placed (ROADMAP 11.1 / 11.2).
@@ -1481,7 +1514,23 @@ impl TacticalAgentManager {
                     .collect();
                 let board = self.game_squads.requests_mut(team);
                 board.expire(now_s);
-                let _ = board.assign(&responders);
+                let claims = board.assign(&responders);
+                let acks: Vec<CommsEvent> = claims
+                    .into_iter()
+                    .filter_map(|(id, responder)| {
+                        let r = board.get(id)?;
+                        Some(CommsEvent::Ack {
+                            faction: team,
+                            id,
+                            responder,
+                            requester: r.requester,
+                            kind: r.kind,
+                        })
+                    })
+                    .collect();
+                for e in acks {
+                    self.push_comms(e);
+                }
             }
         }
     }
@@ -1582,9 +1631,19 @@ impl TacticalAgentManager {
             }),
         });
         if let Some(kind) = need {
-            self.game_squads
-                .requests_mut(team)
-                .post(member.member, kind, my_pos, None, now_s);
+            let board = self.game_squads.requests_mut(team);
+            let fresh = !board
+                .open()
+                .any(|r| r.requester == member.member && r.kind == kind);
+            let id = board.post(member.member, kind, my_pos, None, now_s);
+            if fresh {
+                self.push_comms(CommsEvent::Request {
+                    faction: team,
+                    id,
+                    requester: member.member,
+                    kind,
+                });
+            }
         }
     }
 
@@ -3115,6 +3174,18 @@ impl AgentController for TacticalAgentManager {
         }
         if let Some(p) = primary.filter(|p| p.currently_visible && mode_band.info.spot_markers) {
             intents.engagement.spot_target = true;
+            let known = self
+                .team_spots
+                .get(&my_faction)
+                .is_some_and(|m| m.contains_key(&p.entity_id))
+                || self
+                    .next_spots
+                    .get(&my_faction)
+                    .is_some_and(|m| m.contains_key(&p.entity_id));
+            if !known {
+                self.comms
+                    .note_spot(agent.agent_id, my_faction, p.entity_id, self.clock_s);
+            }
             self.next_spots
                 .entry(my_faction)
                 .or_default()
