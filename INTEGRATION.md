@@ -132,7 +132,10 @@ Not every game engine exposes the same primitives. Nemesis handles asymmetry exp
 - **Protocol Versioning**: `nemesis-proto` uses `(major, minor)` protocol versions.
   - Minor versions may only add optional fields or new enum variants with safe defaults.
   - Major versions indicate breaking wire/ABI changes and are rejected cleanly during handshake.
-  - History: 0.1 the first protocol; 0.2 adds `WorldEvent::Nav` (replay tag 3). Replays recorded with 0.1 still decode.
+  - History: 0.1 the first protocol; 0.2 adds `WorldEvent::Nav` (replay tag 3); 0.3 adds the entity flags `SPRINTING`,
+    `FIRING`, `SPOTTED` (bits 5-7); 0.4 adds the action flags `FIRE_COUNTERMEASURE`, `GEAR_UP`, `MELEE` (bits 16-18).
+    Replays recorded with 0.1 still decode; a host that tests only the action bits it knows ignores newer ones
+    (`crates/nemesis-proto/tests/wire_contract.rs`, `CHANGELOG.md`).
 - **C ABI Stability**: `nemesis-ffi` exports explicit struct sizes and ABI version checks on creation to prevent silent memory corruption from mismatched headers and binaries.
 
 ---

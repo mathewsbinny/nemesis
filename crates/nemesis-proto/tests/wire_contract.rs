@@ -17,7 +17,7 @@ use nemesis_proto::{
 fn the_protocol_version_is_pinned() {
     assert_eq!(
         CURRENT_PROTOCOL_VERSION,
-        ProtocolVersion { major: 0, minor: 3 }
+        ProtocolVersion { major: 0, minor: 4 }
     );
 }
 
@@ -70,6 +70,10 @@ fn enum_and_flag_values_are_pinned() {
         (ActionFlags::SPOT_TARGET, 13),
         (ActionFlags::DEPLOY_CHUTE, 14),
         (ActionFlags::ZOOM, 15),
+        // Protocol 0.4 (rounds BOT-15 / BOT-44).
+        (ActionFlags::FIRE_COUNTERMEASURE, 16),
+        (ActionFlags::GEAR_UP, 17),
+        (ActionFlags::MELEE, 18),
     ];
     for (f, bit) in actions {
         assert_eq!(f.0, 1 << bit, "action flag bit {bit}");
@@ -185,7 +189,7 @@ fn replay_bytes_are_pinned() {
     let b = r.encode();
     // The header: magic, protocol version, seed, the four capability flags.
     assert_eq!(&b[..4], b"NEMR", "magic");
-    assert_eq!(&b[4..8], &[0, 0, 3, 0], "protocol 0.3, little-endian");
+    assert_eq!(&b[4..8], &[0, 0, 4, 0], "protocol 0.4, little-endian");
     assert_eq!(&b[8..16], &0xDEAD_BEEF_u64.to_le_bytes());
     assert_eq!(&b[16..20], &[1, 0, 1, 0], "capability flags");
     // The whole stream (every input and event kind).
@@ -198,7 +202,9 @@ fn replay_bytes_are_pinned() {
 }
 
 const PINNED_LEN: usize = 301;
-const PINNED_FNV: u64 = 0xf6de8627cd148e30;
+// Re-pinned for protocol 0.4 (was 0xf6de8627cd148e30 at 0.3): the header carries the version, so byte 6 changes
+// and with it the hash; the length and every other byte are as at 0.3 (`protocol_0_3_and_0_4_peers_still_talk`).
+const PINNED_FNV: u64 = 0x40b58c0fda9a6095;
 
 #[test]
 fn a_reader_takes_any_minor_and_refuses_another_major() {
@@ -210,4 +216,42 @@ fn a_reader_takes_any_minor_and_refuses_another_major() {
     );
     b[4] = 1; // major 1
     assert!(ReplayFile::decode(&b).is_err());
+}
+
+/// Protocol 0.4 only adds action bits 16-18 (`AgentCommand`s are not in the replay stream), so 0.3 and 0.4 peers
+/// still talk: the two encodings of one recording differ in the minor version bytes and nothing else, each side
+/// decodes the other's stream, and a 0.3 host reading a 0.4 command sees its own bits 0-15 unchanged.
+#[test]
+fn protocol_0_3_and_0_4_peers_still_talk() {
+    let v04 = every_kind();
+    let mut v03 = every_kind();
+    v03.header.protocol_version = ProtocolVersion { major: 0, minor: 3 };
+    // The decoder fills the capabilities' version from the header (it is not written twice).
+    v03.header.capabilities.protocol_version = v03.header.protocol_version;
+    let (b04, b03) = (v04.encode(), v03.encode());
+    assert_eq!(b04.len(), b03.len());
+    let differing: Vec<usize> = (0..b04.len()).filter(|&i| b04[i] != b03[i]).collect();
+    assert_eq!(differing, vec![6], "only the minor version byte differs");
+    // A 0.4 reader takes a 0.3 recording as it was written.
+    assert_eq!(ReplayFile::decode(&b03), Ok(v03));
+    // A 0.3 reader runs the same decoder over the same layout; it takes the 0.4 stream (same major).
+    assert_eq!(
+        ReplayFile::decode(&b04).map(|r| r.header.protocol_version),
+        Ok(ProtocolVersion { major: 0, minor: 4 })
+    );
+
+    // A 0.4 command with every new bit set, as a 0.3 host tests it (`contains` per known flag).
+    let new_bits =
+        ActionFlags::FIRE_COUNTERMEASURE.0 | ActionFlags::GEAR_UP.0 | ActionFlags::MELEE.0;
+    assert_eq!(
+        new_bits & 0xFFFF,
+        0,
+        "the 0.4 bits stay out of the 0.3 range"
+    );
+    let cmd = ActionFlags(ActionFlags::FIRE_PRIMARY.0 | ActionFlags::ZOOM.0 | new_bits);
+    for bit in 0..16 {
+        let known = ActionFlags(1 << bit);
+        let expected = bit == 0 || bit == 15;
+        assert_eq!(cmd.contains(known), expected, "0.3 bit {bit}");
+    }
 }
