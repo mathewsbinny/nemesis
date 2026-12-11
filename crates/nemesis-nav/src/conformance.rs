@@ -33,19 +33,21 @@
 //!   times are finite, times not negative and a leg's arrival not before its start; eta, cost and danger are
 //!   finite; `made_at` is the request's tick; the plan id is not 0. Checked with a foot-only and an all-modes profile.
 //! - `NW-PLAN-2` a foot-only profile gets foot legs only; legs only use modes of the request's profile.
-//! - `NW-PLAN-3` a multimodal backend's plan ids are unique while held (the same request asked twice included), and it
-//!   holds a plan until it is released: `check_plan` holds right after planning, `refine_leg` of leg 0 answers refined, and
-//!   after `release_plan` `check_plan` reports `UnknownPlan` and `refine_leg` answers `None`.
+//! - `NW-PLAN-3` a multimodal backend's plan ids are unique while held (the same request asked twice included; the
+//!   second plan may supersede the entity's first), and it holds a plan until it is released: `check_plan` holds
+//!   right after planning, `refine_leg` of leg 0 answers refined, and after `release_plan` `check_plan` reports
+//!   `UnknownPlan` and `refine_leg` answers `None`.
 //! - `NW-PLAN-4` a multimodal backend reports `UnknownPlan` for a plan it never made.
-//! - `NW-PLAN-5` plans are deterministic across fresh worlds (everything but the id: a fresh world numbers its plans
-//!   from its own start).
+//! - `NW-PLAN-5` plans are deterministic: the same requests in the same order on a fresh world answer the same plans
+//!   (a backend may weigh the plans it holds, so the order is part of the question).
 //! - `NW-EV-1` a backend-specific event of a kind the backend does not know changes nothing (no change flags, the
 //!   version stays).
 //! - `NW-EV-2` the version never goes down; an event reported as `world_changed` moves it; an event that reports no
 //!   change leaves it.
 //! - `NW-EV-3` the same event sequence on two fresh worlds gives the same change reports, versions and paths.
 //! - `NW-EV-4` `observe` on a tick with no vehicles and no pending work keeps the version and the paths.
-//! - `NW-EV-5` an event applied twice in a row changes nothing the second time.
+//! - `NW-EV-5` a state event applied twice in a row changes nothing the second time (`BlockerCylinder` places *or
+//!   moves* a blocker, so a backend may report placing it again as a change: it is left out).
 //! - `NW-EV-6` a backend that takes events (`events`) reports a world change for at least one of the site's
 //!   structural events (destruction, links, blockers), when the site has any.
 //! - `NW-CAP-1` capabilities gate the tactical answers: without `cover` no cover points, without `visibility` no line
@@ -447,7 +449,8 @@ fn plans<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
     let mut w = make();
     let multimodal = w.capabilities().multimodal;
     let mut held: Vec<(PlanId, EntityId)> = Vec::new();
-    let mut made: Vec<(NavPlanRequest, NavPlan)> = Vec::new();
+    // every successful first request and every repeat, in order, for the determinism replay
+    let mut calls: Vec<(NavPlanRequest, Result<NavPlan, PlanError>)> = Vec::new();
     for (i, &(a, b)) in site.routes.iter().enumerate() {
         for (base, modes) in [(100, ModeSet::FOOT_ONLY), (200, ModeSet::ALL)] {
             let req = request(site, base + i as u32, a, b, modes);
@@ -501,20 +504,26 @@ fn plans<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
                 );
                 held.push((p.id, req.entity));
             }
+            calls.push((req.clone(), Ok(p.clone())));
             // the same request again while the first is held
-            if multimodal && let Ok(q) = w.plan(&req, &NoOverlay) {
-                let unique = !held.iter().any(|(id, _)| *id == q.id);
-                r.rule(
-                    "NW-PLAN-3",
-                    unique,
-                    format!(
-                        "route {i} ({modes:?}): asked again while {:?} is held, got {:?}",
-                        p.id, q.id
-                    ),
-                );
-                held.push((q.id, req.entity));
+            if multimodal {
+                let again = w.plan(&req, &NoOverlay);
+                if let Ok(q) = &again {
+                    let unique = !held.iter().any(|(id, _)| *id == q.id);
+                    r.rule(
+                        "NW-PLAN-3",
+                        unique,
+                        format!(
+                            "route {i} ({modes:?}): asked again while {:?} is held, got {:?}",
+                            p.id, q.id
+                        ),
+                    );
+                    // a backend may hold one plan per entity: the new plan supersedes the first
+                    held.retain(|&(id, _)| id != p.id);
+                    held.push((q.id, req.entity));
+                }
+                calls.push((req, again));
             }
-            made.push((req, p));
         }
     }
     if multimodal {
@@ -547,14 +556,16 @@ fn plans<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
             );
         }
     }
-    // Determinism across fresh worlds: each request on its own fresh world, everything but the id.
-    for (i, (req, p)) in made.iter().enumerate() {
-        let q = make().plan(req, &NoOverlay);
-        let same = matches!(&q, Ok(q) if NavPlan { id: p.id, ..q.clone() } == *p);
+    // Determinism across fresh worlds: the same requests in the same order (a backend may weigh the plans it holds,
+    // e.g. spreading agents over lanes) answer the same plans, ids included.
+    let mut w2 = make();
+    for (i, (req, p)) in calls.iter().enumerate() {
+        let q = w2.plan(req, &NoOverlay);
+        let same = q == *p;
         r.rule(
             "NW-PLAN-5",
             same,
-            format!("plan {i}: the same plan on a fresh world: {same}"),
+            format!("call {i}: the same plan on a fresh world: {same}"),
         );
     }
 }
@@ -651,6 +662,9 @@ fn events<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
     let mut w4 = make();
     for (i, ev) in site.world_events.iter().enumerate() {
         let _ = w4.apply_event(ev);
+        if matches!(ev, NavEvent::BlockerCylinder { .. }) {
+            continue;
+        }
         let v = w4.version();
         let again = w4.apply_event(ev);
         r.rule(
