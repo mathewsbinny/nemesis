@@ -16,6 +16,8 @@ use nemesis_proto::{
 };
 use nemesis_sim::{ScheduledTrigger, SimArena, run_scenario, verify_replay};
 
+mod ratchet;
+
 const GROUND_Z: f32 = 1.0;
 
 fn field() -> ConcealmentGrid {
@@ -359,7 +361,12 @@ fn concealment_runs_replay_identically() {
         fires_at: Some(45),
         ..Setup::default()
     };
-    assert_eq!(run(s, 150), run(s, 150));
+    let first = run(s, 150);
+    assert_eq!(first, run(s, 150));
+    ratchet::check(
+        "phase15_concealment",
+        &format!("{:016x}", first.hashes.last().copied().unwrap_or(0)),
+    );
 
     // And the recorded replay re-simulates to the same hashes.
     let b = bounds();

@@ -3,6 +3,9 @@
 //! contract that richer navigation libraries implement (multimodal plans, seats, tactics, events).
 
 pub mod backend;
+/// The `NavWorld` conformance suite (feature `conformance`; built for nemesis's own tests too).
+#[cfg(any(test, feature = "conformance"))]
+pub mod conformance;
 pub mod graph;
 pub mod grid;
 pub mod navmesh;

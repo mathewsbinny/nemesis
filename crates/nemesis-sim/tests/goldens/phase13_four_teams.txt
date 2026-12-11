@@ -1,0 +1,4 @@
+# nemesis state-hash ratchet: phase13_four_teams (tests/ratchet/mod.rs; round BOT-CONTRACT1)
+# One-way: a change fails until re-recorded with NEMESIS_BLESS_REASON="<why>".
+# change: BOT-CONTRACT1: first record (nemesis origin/main f6e7a4b)
+windows 4002ff15f3e229c7

@@ -18,6 +18,8 @@ use nemesis_proto::{
 };
 use nemesis_sim::SimArena;
 
+mod ratchet;
+
 const US: FactionId = FactionId(1);
 const THEM: FactionId = FactionId(2);
 
@@ -570,6 +572,7 @@ fn commander_runs_replay_identically() {
     let a = sim(1602, Enemy::Visible, 240);
     let b = sim(1602, Enemy::Visible, 240);
     assert_eq!(a.hash, b.hash);
+    ratchet::check("phase16_commander", &format!("{:016x}", a.hash));
     assert_eq!(a.plans, b.plans);
     assert!(a.plans.iter().all(|p| p.posture == Posture::Normal));
 }

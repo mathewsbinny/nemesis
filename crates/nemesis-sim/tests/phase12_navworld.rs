@@ -14,6 +14,8 @@ use nemesis_nav::{
 use nemesis_proto::{Aabb, FactionId, LocomotionDomain, ReplayFile, Tick, Vec3, WorldSeed};
 use nemesis_sim::{ScheduledTrigger, SimArena, run_scenario, verify_replay};
 
+mod ratchet;
+
 /// A field 40 m wide with a wall at x = 0 from y = -15 to 15; the way round goes by y = 18. A gate in the
 /// wall (link 7) opens on a `LinkState` event.
 #[derive(Debug, Clone)]
@@ -207,6 +209,7 @@ fn replays_carry_nav_events_and_reproduce_the_run() {
         panic!("replay diverged: {out:?}");
     };
     assert_eq!(out.last().map(|o| o.state_hash), Some(hash));
+    ratchet::check("phase12_nav_event_shortcut", &format!("{hash:016x}"));
     // Without the event the replay diverges (the event is what changed the run).
     let mut stripped = decoded.clone();
     for f in &mut stripped.frames {

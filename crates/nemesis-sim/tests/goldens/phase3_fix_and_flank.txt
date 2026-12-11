@@ -1,0 +1,4 @@
+# nemesis state-hash ratchet: phase3_fix_and_flank (tests/ratchet/mod.rs; round BOT-CONTRACT1)
+# One-way: a change fails until re-recorded with NEMESIS_BLESS_REASON="<why>".
+# change: BOT-CONTRACT1: first record (nemesis origin/main f6e7a4b)
+windows e039beb45ef1d291

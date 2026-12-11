@@ -20,6 +20,8 @@ use nemesis_proto::{
 };
 use nemesis_sim::SimArena;
 
+mod ratchet;
+
 const DT: f32 = 1.0 / 30.0;
 const POLL_TICKS: u64 = 30;
 
@@ -542,6 +544,7 @@ fn game_squad_runs_replay_identically() {
     let (b, gb, _) = four_team_run(1305);
     assert_eq!(a, b);
     assert_eq!(ga.orders_placed, gb.orders_placed);
+    ratchet::check("phase13_four_teams", &format!("{a:016x}"));
 }
 
 /// Round BOT-41: a host that reports every zone's owner on every step (the bfo host did) must not break the order

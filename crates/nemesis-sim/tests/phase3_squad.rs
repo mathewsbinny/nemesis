@@ -13,6 +13,8 @@ use nemesis_proto::{
 };
 use nemesis_sim::{ScheduledTrigger, SimArena, run_scenario, verify_replay};
 
+mod ratchet;
+
 #[test]
 fn squad_shares_intel_non_omnisciently_via_command_node() {
     let bounds = Aabb::new(Vec3::new(-25.0, -25.0, 0.0), Vec3::new(25.0, 25.0, 5.0));
@@ -195,6 +197,10 @@ fn squad_executes_fix_and_flank_orders_and_replays_bit_identically() {
             assert_eq!(hashes, report.tick_hashes);
         }
     }
+    ratchet::check(
+        "phase3_fix_and_flank",
+        &format!("{:016x}", report.tick_hashes.last().copied().unwrap_or(0)),
+    );
 }
 
 #[test]

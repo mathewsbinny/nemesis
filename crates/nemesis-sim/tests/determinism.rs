@@ -11,6 +11,8 @@ use nemesis_proto::{
 };
 use nemesis_sim::{ScheduledTrigger, SimArena, run_scenario, verify_replay};
 
+mod ratchet;
+
 /// Deterministic test controller that wanders using the agent's private RNG stream and checks
 /// 0-tick line-of-sight to the nearest opposing entity via the owned SpatialProxy.
 #[derive(Default)]
@@ -145,6 +147,10 @@ fn identical_seeds_produce_bit_exact_determinism() {
         assert_eq!(rep1.tick_hashes, rep2.tick_hashes);
         assert_eq!(rep1.final_state_hash, rep2.final_state_hash);
         assert_ne!(rep1.final_state_hash, rep_other.final_state_hash);
+        ratchet::check(
+            "determinism_seed42",
+            &format!("{:016x}", rep1.final_state_hash),
+        );
     }
 }
 

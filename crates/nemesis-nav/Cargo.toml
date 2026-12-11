@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# The NavWorld conformance suite (`nemesis_nav::conformance`, round BOT-CONTRACT1) for adapter crates' tests:
+# enable it in a dev-dependency only.
+conformance = []
+
 [dependencies]
 nemesis-proto = { path = "../nemesis-proto" }
 nemesis-core = { path = "../nemesis-core" }
