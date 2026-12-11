@@ -1,5 +1,8 @@
 # nemesis's checks on every push and pull request: rustfmt, clippy with warnings as errors, and the workspace's
-# tests. nemesis has no dependencies and no platform code, so Linux is enough (Cargo.lock is not committed).
+# tests, on the toolchain rust-toolchain.toml pins (1.100.0, as battlefield-opfor) with the committed Cargo.lock
+# (--locked). nemesis has no dependencies and no platform code, so Linux runs the checks; the i686 job runs the
+# tests again as 32-bit Windows code, because battlefield-opfor links nemesis into its 32-bit opfor_bots.dll and
+# replays must stay bit-identical there (round CI-32BIT1).
 name: ci
 
 on:
@@ -26,10 +29,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust toolchain
+      - name: Rust toolchain (rust-toolchain.toml)
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-          rustup default stable
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component rustfmt --component clippy
           cargo --version
 
       - name: Cargo cache
@@ -41,7 +44,36 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: cargo clippy -D warnings
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: cargo test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
+
+  test-i686:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (rust-toolchain.toml, i686-pc-windows-msvc)
+        run: |
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel = "(.+)"').Matches[0].Groups[1].Value
+          rustup toolchain install $channel --profile minimal --target i686-pc-windows-msvc
+          cargo --version
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0   # v2.9.3
+        with:
+          shared-key: i686
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: cargo test (32-bit; the x64 runner runs i686 test executables)
+        run: cargo test --locked --workspace --target i686-pc-windows-msvc
