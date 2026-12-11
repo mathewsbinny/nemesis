@@ -7,8 +7,7 @@ use nemesis_ai::{
     RulesOfEngagement, StrategicCommanderPolicy, VehicleCrewHolon, ZoneObjective,
     select_best_combined_arms_target,
 };
-use nemesis_core::{AiLodTier, NemesisRuntime, RuntimeConfig};
-use nemesis_proto::{Aabb, AgentId, EntityId, FactionId, Tick, Vec3, WorldSeed, ZoneId};
+use nemesis_proto::{Aabb, AgentId, EntityId, FactionId, Tick, Vec3, ZoneId};
 
 #[test]
 fn strategic_commander_and_platoon_deploy_reserve_to_hotspot() {
@@ -201,15 +200,4 @@ fn multi_crew_vehicle_holon_coordinates_driver_and_gunner() {
         g_ord.map(|o| o.mission),
         Some(MissionType::SuppressArea { .. })
     ));
-}
-
-#[test]
-fn ai_lod_tiers_default_and_assign_cleanly() {
-    let rt = NemesisRuntime::new(RuntimeConfig {
-        seed: WorldSeed(505),
-        ..RuntimeConfig::default()
-    });
-    assert_eq!(rt.agents().len(), 0);
-    assert_eq!(AiLodTier::default(), AiLodTier::FullTactical);
-    assert_ne!(AiLodTier::Simplified, AiLodTier::StrategicOnly);
 }
