@@ -239,3 +239,20 @@ fn nav_events_reach_the_world_on_ticks_without_an_active_agent() {
     assert!(out.commands.is_empty(), "no agent is registered");
     assert_eq!(mgr.nav_world().map(NavWorld::version), Some(1));
 }
+
+/// The test world keeps the `NavWorld` contract (`nemesis_nav::conformance`, round TEST-GAPS1): with events, its
+/// gate's `LinkState` moves the version once and the same event again changes nothing.
+#[test]
+fn the_gate_world_conforms() {
+    let fx = nemesis_nav::conformance::Fixture {
+        start: Vec3::new(-15.0, 0.0, 1.0),
+        goal: Vec3::new(15.0, 0.0, 1.0),
+        snap: 1.0,
+        world_event: Some(NavEvent::LinkState {
+            link: 7,
+            open: true,
+        }),
+    };
+    let problems = nemesis_nav::conformance::check(GateWorld::new, &fx);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

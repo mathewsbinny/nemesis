@@ -3,6 +3,7 @@
 //! contract that richer navigation libraries implement (multimodal plans, seats, tactics, events).
 
 pub mod backend;
+pub mod conformance;
 pub mod graph;
 pub mod grid;
 pub mod navmesh;
