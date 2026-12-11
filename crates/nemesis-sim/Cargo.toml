@@ -11,7 +11,7 @@ nemesis-proto = { path = "../nemesis-proto" }
 nemesis-core = { path = "../nemesis-core" }
 
 [dev-dependencies]
-nemesis-nav = { path = "../nemesis-nav" }
+nemesis-nav = { path = "../nemesis-nav", features = ["conformance"] }
 nemesis-ai = { path = "../nemesis-ai" }
 
 [lints]

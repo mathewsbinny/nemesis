@@ -1,35 +1,53 @@
-//! The `NavWorld` conformance suite (round BOT-CONTRACT1): the rules every [`NavWorld`] implementation must keep,
-//! checked the same way in nemesis (on its own backends) and in each navigation library's adapter crate (causeway's
-//! `causeway-nemesis` runs it on `CausewayNav` over its corpus worlds).
+//! The [`NavWorld`] conformance suite (rounds TEST-GAPS1 and BOT-CONTRACT1): the rules every [`NavWorld`]
+//! implementation must keep, checked the same way in nemesis (on its own backends: a grid, a waypoint graph, a mesh,
+//! the simulator's test worlds) and in each navigation library's adapter crate (causeway's `causeway-nemesis` runs it
+//! on `CausewayNav` over its corpus worlds), so both sides of the contract are pinned by the same rules instead of each
+//! re-deriving them. Built for nemesis's own tests and, for other crates, behind the feature `conformance` (meant for
+//! dev-dependencies).
 //!
 //! An implementation describes a level it can answer for in a [`Site`] (routes that must connect, a point off the
 //! world, events that change it, optional probes for the tactical queries) and calls [`check`] with a factory that
-//! makes a fresh world. The [`Report`] lists every rule checked, by id; [`Report::assert_ok`] panics with the
-//! failures. Rules gated by a capability are checked both ways: a backend that does not claim it must answer
-//! "unsupported" ([`NavWorld`]'s defaults), and one that claims it must answer within the rule.
+//! makes a fresh world (each call must build the same world). The [`Report`] lists every rule checked, by id;
+//! [`Report::assert_ok`] panics with every failure at once. Rules gated by a capability are checked both ways: a
+//! backend that does not claim it must answer "unsupported" ([`NavWorld`]'s defaults), and one that claims it must
+//! answer within the rule.
 //!
 //! The rules (ids are stable; a new rule gets a new id):
 //!
-//! - `NW-PATH-1` every site route has a single-domain path; it is not empty, starts within `snap` of the start and
-//!   ends within `snap` of the goal.
-//! - `NW-PATH-2` paths are deterministic: the same question on the same world and on a fresh world gives the same
-//!   answer.
-//! - `NW-NEAR-1` `nearest` answers within `max_dist` of the point on every axis, and its answer is traversable.
+//! - `NW-PATH-1` both ends of every site route are traversable, and the route has a single-domain path: not empty,
+//!   every point finite and traversable, ending within `snap` of the goal. It may leave the start out (a grid skips
+//!   its start cell so a replan never backtracks; a mesh path inside two polygons can be the goal alone): a follower
+//!   walks from where the agent is to the first point.
+//! - `NW-PATH-2` paths are deterministic: asking twice on the same world and asking a fresh world give the same path.
+//! - `NW-NEAR-1` `nearest` answers within `max_dist` of the point on every axis, and its answer is traversable
+//!   (probed at both route ends within `snap`, and half a metre above the start within 1 m).
 //! - `NW-NEAR-2` the point off the world (when the site has one) is not traversable and has no nearest point within 1 m.
-//! - `NW-PLAN-1` a plan (when the backend plans) has legs; the first is refined; the first leg enters and the last
-//!   exits with `LegTransition::None`; each leg enters with the previous leg's exit; every leg has at least two
-//!   points; times are finite and not negative; `made_at` is the request's tick; the plan id is not 0.
+//! - `NW-RAY-1` a `raycast` along a route stops on the segment (finite, no farther from either end than its length).
+//! - `NW-ADAPT-1` a cost overlay that adds nothing (but is not [`NoOverlay`]) gives the same path, and
+//!   [`WorldAsBackend`] answers the world's paths and traversability.
+//! - `NW-PLAN-1` a plan (when the backend plans) has legs, starts at the request's position (within `snap`) and ends
+//!   within `snap` of the goal; the first leg is refined; the first leg enters and the last exits with
+//!   [`LegTransition::None`], and the last leg is on foot; each leg enters with the previous leg's exit and starts
+//!   where it ended (within `snap`, plus [`SEAT_REACH`] across a vehicle transition); a vehicle leg names its vehicle
+//!   and a foot leg none; refined legs have points (a leg inside one polygon can be its end alone); points and
+//!   times are finite, times not negative and a leg's arrival not before its start; eta, cost and danger are
+//!   finite; `made_at` is the request's tick; the plan id is not 0. Checked with a foot-only and an all-modes profile.
 //! - `NW-PLAN-2` a foot-only profile gets foot legs only; legs only use modes of the request's profile.
-//! - `NW-PLAN-3` plan ids are unique while held; a multimodal backend holds a plan until it is released:
-//!   `check_plan` holds right after planning, `refine_leg` of leg 0 answers refined, and after `release_plan`
-//!   `check_plan` reports `UnknownPlan` and `refine_leg` answers `None`.
+//! - `NW-PLAN-3` a multimodal backend's plan ids are unique while held (the same request asked twice included), and it
+//!   holds a plan until it is released: `check_plan` holds right after planning, `refine_leg` of leg 0 answers refined, and
+//!   after `release_plan` `check_plan` reports `UnknownPlan` and `refine_leg` answers `None`.
 //! - `NW-PLAN-4` a multimodal backend reports `UnknownPlan` for a plan it never made.
-//! - `NW-PLAN-5` plans are deterministic across fresh worlds (legs, modes, points, transitions).
+//! - `NW-PLAN-5` plans are deterministic across fresh worlds (everything but the id: a fresh world numbers its plans
+//!   from its own start).
 //! - `NW-EV-1` a backend-specific event of a kind the backend does not know changes nothing (no change flags, the
 //!   version stays).
 //! - `NW-EV-2` the version never goes down; an event reported as `world_changed` moves it; an event that reports no
 //!   change leaves it.
 //! - `NW-EV-3` the same event sequence on two fresh worlds gives the same change reports, versions and paths.
+//! - `NW-EV-4` `observe` on a tick with no vehicles and no pending work keeps the version and the paths.
+//! - `NW-EV-5` an event applied twice in a row changes nothing the second time.
+//! - `NW-EV-6` a backend that takes events (`events`) reports a world change for at least one of the site's
+//!   structural events (destruction, links, blockers), when the site has any.
 //! - `NW-CAP-1` capabilities gate the tactical answers: without `cover` no cover points, without `visibility` no line
 //!   of sight answer, without `exposure` no exposure, without `perches` no perches, without `lanes` no lanes.
 //! - `NW-CAP-2` with `visibility`, a probe pair gets an answer; with `exposure`, exposure is within `[0, 1]`.
@@ -46,10 +64,15 @@
 
 use nemesis_proto::{AgentId, EntityId, FactionId, LocomotionDomain, NavEventRecord, Tick, Vec3};
 
+use crate::backend::NavBackend;
 use crate::world::{
-    LegMode, LegTransition, ModeSet, NavAgentProfile, NavCoverQuery, NavEvent, NavPlan,
-    NavPlanRequest, NavStart, NavWorld, NoOverlay, PerchQuery, PlanError, PlanId, ReplanReason,
+    CostOverlay, LegMode, LegTransition, ModeSet, NavAgentProfile, NavCoverQuery, NavEvent,
+    NavPlan, NavPlanRequest, NavStart, NavWorld, NoOverlay, PerchQuery, PlanError, PlanId,
+    ReplanReason, WorldAsBackend,
 };
+
+/// How far a seat's entry or exit may lie from its vehicle's position, metres (a joint across a board or a dismount).
+pub const SEAT_REACH: f32 = 6.0;
 
 /// A level a backend answers for, with what the rules may ask of it.
 #[derive(Clone, Debug)]
@@ -58,7 +81,7 @@ pub struct Site {
     pub domain: LocomotionDomain,
     /// Pairs of points that must connect in `domain` (and, on foot, through `plan`).
     pub routes: Vec<(Vec3, Vec3)>,
-    /// How far from a route's start or goal its path may begin and end (the backend's snap), metres.
+    /// How far from a route's goal its path may end, and a plan from the route's ends (the backend's snap), metres.
     pub snap: f32,
     /// A point far from any navigation data (`None`: the backend has no edge, e.g. a waypoint graph answers its
     /// nearest node everywhere).
@@ -160,8 +183,18 @@ impl Report {
     }
 }
 
-fn dist(a: Vec3, b: Vec3) -> f32 {
-    a.distance(b)
+/// A cost overlay that adds nothing, but is not [`NoOverlay`] (plumbing must not depend on the type).
+#[derive(Copy, Clone, Debug)]
+struct Zero;
+
+impl CostOverlay for Zero {
+    fn cost_per_mille(&self, _mode: LegMode, _p: Vec3) -> u32 {
+        0
+    }
+}
+
+fn near(a: Vec3, b: Vec3, d: f32) -> bool {
+    a.distance(b) <= d + 1e-3
 }
 
 fn plan_dist(a: Vec3, b: Vec3) -> f32 {
@@ -170,6 +203,13 @@ fn plan_dist(a: Vec3, b: Vec3) -> f32 {
 
 /// The first backend-specific event kind no backend is expected to know.
 const UNKNOWN_CUSTOM_KIND: u16 = 0xFFF0;
+
+fn unknown_custom() -> NavEvent {
+    NavEvent::Custom(NavEventRecord {
+        kind: UNKNOWN_CUSTOM_KIND,
+        payload: vec![1, 2, 3],
+    })
+}
 
 /// Runs every rule on `site` against worlds made by `make` (each call: a fresh world, as loaded).
 pub fn check<W: NavWorld>(make: &dyn Fn() -> W, site: &Site) -> Report {
@@ -187,29 +227,41 @@ pub fn check<W: NavWorld>(make: &dyn Fn() -> W, site: &Site) -> Report {
 fn paths<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
     let w = make();
     let fresh = make();
+    let d = site.domain;
     for (i, &(a, b)) in site.routes.iter().enumerate() {
-        let p = w.find_path(a, b, site.domain, &NoOverlay);
+        for (what, p) in [("start", a), ("goal", b)] {
+            if !w.is_traversable(p, d) {
+                r.rule(
+                    "NW-PATH-1",
+                    false,
+                    format!("route {i}: the {what} {p:?} is not traversable"),
+                );
+            }
+        }
+        let p = w.find_path(a, b, d, &NoOverlay);
         match &p {
             None => r.rule("NW-PATH-1", false, format!("route {i}: no path")),
             Some(p) => {
-                let (Some(&first), Some(&last)) = (p.waypoints.first(), p.waypoints.last()) else {
+                let Some(&last) = p.waypoints.last() else {
                     r.rule("NW-PATH-1", false, format!("route {i}: empty path"));
                     continue;
                 };
-                let (ds, dg) = (dist(first, a), dist(last, b));
+                let finite = p.waypoints.iter().all(|q| q.is_finite());
+                let off = p.waypoints.iter().find(|&&q| !w.is_traversable(q, d));
+                let dg = last.distance(b);
                 r.rule(
                     "NW-PATH-1",
-                    ds <= site.snap && dg <= site.snap,
+                    finite && off.is_none() && dg <= site.snap + 1e-3,
                     format!(
-                        "route {i}: {} points, starts {ds:.2} m and ends {dg:.2} m from the route's ends (snap {})",
+                        "route {i}: {} points, finite {finite}, first untraversable {off:?}, ends {dg:.2} m from the goal (snap {})",
                         p.waypoints.len(),
                         site.snap
                     ),
                 );
             }
         }
-        let again = w.find_path(a, b, site.domain, &NoOverlay);
-        let other = fresh.find_path(a, b, site.domain, &NoOverlay);
+        let again = w.find_path(a, b, d, &NoOverlay);
+        let other = fresh.find_path(a, b, d, &NoOverlay);
         r.rule(
             "NW-PATH-2",
             again == p && other == p,
@@ -219,14 +271,40 @@ fn paths<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
                 other == p
             ),
         );
+        let zero = w.find_path(a, b, d, &Zero);
+        let adapter = NavBackend::find_path(&WorldAsBackend(&w), a, b, d);
+        let trav = NavBackend::is_traversable(&WorldAsBackend(&w), a, d) == w.is_traversable(a, d);
+        r.rule(
+            "NW-ADAPT-1",
+            zero == p && adapter == p && trav,
+            format!(
+                "route {i}: zero overlay same path {}, WorldAsBackend same path {}, same traversability {trav}",
+                zero == p,
+                adapter == p
+            ),
+        );
+        if let Some(hit) = w.raycast(a, b, d) {
+            let len = a.distance(b);
+            let on = hit.is_finite()
+                && hit.distance(a) <= len + site.snap
+                && hit.distance(b) <= len + site.snap;
+            r.rule(
+                "NW-RAY-1",
+                on,
+                format!("route {i}: raycast stopped at {hit:?}"),
+            );
+        }
     }
 }
 
 fn nearest<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
     let w = make();
-    let max = site.snap;
     for (i, &(a, b)) in site.routes.iter().enumerate() {
-        for p in [a, b] {
+        for (p, max) in [
+            (a, site.snap),
+            (b, site.snap),
+            (a + Vec3::new(0.0, 0.0, 0.5), 1.0),
+        ] {
             let Some(q) = w.nearest(p, site.domain, max) else {
                 // Backends without a nearest query answer `None` everywhere (the default).
                 continue;
@@ -272,20 +350,37 @@ fn request(site: &Site, entity: u32, a: Vec3, b: Vec3, modes: ModeSet) -> NavPla
     }
 }
 
-fn plan_shape(p: &NavPlan, req: &NavPlanRequest) -> Result<(), String> {
-    let Some(first) = p.legs.first() else {
+fn plan_shape(p: &NavPlan, req: &NavPlanRequest, snap: f32) -> Result<(), String> {
+    let (Some(first), Some(last)) = (p.legs.first(), p.legs.last()) else {
         return Err("no legs".into());
     };
+    if !near(first.start, req.start.position(), snap) {
+        return Err(format!(
+            "starts at {:?}, not at the request's {:?}",
+            first.start,
+            req.start.position()
+        ));
+    }
+    if !near(last.end, req.goal, snap) {
+        return Err(format!(
+            "ends at {:?}, not near the goal {:?}",
+            last.end, req.goal
+        ));
+    }
     if !first.refined {
         return Err("the first leg is not refined".into());
     }
     if first.enter != LegTransition::None {
         return Err(format!("the first leg enters with {:?}", first.enter));
     }
-    if let Some(last) = p.legs.last()
-        && last.exit != LegTransition::None
-    {
+    if last.exit != LegTransition::None {
         return Err(format!("the last leg exits with {:?}", last.exit));
+    }
+    if last.mode.in_vehicle() {
+        return Err(format!(
+            "the last leg is {:?}; the goal is reached on foot",
+            last.mode
+        ));
     }
     for (i, pair) in p.legs.windows(2).enumerate() {
         if pair[1].enter != pair[0].exit {
@@ -296,21 +391,48 @@ fn plan_shape(p: &NavPlan, req: &NavPlanRequest) -> Result<(), String> {
                 pair[0].exit
             ));
         }
+        // across a vehicle transition the agent moves between a seat's entry / exit and the vehicle
+        let reach = if pair[0].exit.vehicle().is_some() {
+            snap + SEAT_REACH
+        } else {
+            snap
+        };
+        if !near(pair[1].start, pair[0].end, reach) {
+            return Err(format!(
+                "leg {} starts at {:?}, leg {i} ends at {:?}",
+                i + 1,
+                pair[1].start,
+                pair[0].end
+            ));
+        }
     }
     for (i, l) in p.legs.iter().enumerate() {
-        if l.points.len() < 2 {
-            return Err(format!("leg {i} has {} points", l.points.len()));
+        if l.refined && l.points.is_empty() {
+            return Err(format!("leg {i} is refined but has no points"));
         }
-        if !(l.t_start_s.is_finite() && l.eta_s.is_finite() && l.t_start_s >= 0.0 && l.eta_s >= 0.0)
+        if !(l.points.iter().all(|w| w.pos.is_finite()) && l.start.is_finite() && l.end.is_finite())
+        {
+            return Err(format!("leg {i} has a non-finite point"));
+        }
+        if !(l.t_start_s.is_finite()
+            && l.eta_s.is_finite()
+            && l.t_start_s >= 0.0
+            && l.eta_s >= l.t_start_s)
         {
             return Err(format!("leg {i} times {} / {}", l.t_start_s, l.eta_s));
         }
-        if !req.profile.modes.contains(l.mode) {
-            return Err(format!("leg {i} uses {:?}, not in the profile", l.mode));
+        if l.mode.in_vehicle() != l.vehicle.is_some() {
+            return Err(format!(
+                "leg {i} is {:?} with vehicle {:?}",
+                l.mode, l.vehicle
+            ));
         }
     }
-    if !(p.eta_s.is_finite() && p.eta_s >= 0.0 && p.cost.is_finite()) {
-        return Err(format!("plan eta {} cost {}", p.eta_s, p.cost));
+    if !(p.eta_s.is_finite() && p.eta_s >= 0.0 && p.cost.is_finite() && p.danger.is_finite()) {
+        return Err(format!(
+            "plan eta {} cost {} danger {}",
+            p.eta_s, p.cost, p.danger
+        ));
     }
     if p.made_at != req.now {
         return Err(format!("made_at {:?}, asked at {:?}", p.made_at, req.now));
@@ -325,41 +447,74 @@ fn plans<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
     let mut w = make();
     let multimodal = w.capabilities().multimodal;
     let mut held: Vec<(PlanId, EntityId)> = Vec::new();
-    let mut made: Vec<NavPlan> = Vec::new();
+    let mut made: Vec<(NavPlanRequest, NavPlan)> = Vec::new();
     for (i, &(a, b)) in site.routes.iter().enumerate() {
-        let entity = 100 + i as u32;
-        let req = request(site, entity, a, b, ModeSet::FOOT_ONLY);
-        match w.plan(&req, &NoOverlay) {
-            Err(PlanError::Unsupported) => {
-                r.rule(
-                    "NW-PLAN-1",
-                    !multimodal,
-                    format!("route {i}: plan unsupported (multimodal claimed: {multimodal})"),
-                );
-            }
-            Err(e) => r.rule("NW-PLAN-1", false, format!("route {i}: no plan: {e:?}")),
-            Ok(p) => {
-                let shape = plan_shape(&p, &req);
-                r.rule(
-                    "NW-PLAN-1",
-                    shape.is_ok(),
-                    format!("route {i}: {} legs: {shape:?}", p.legs.len()),
-                );
-                let foot = p.legs.iter().all(|l| l.mode == LegMode::Foot);
-                r.rule(
-                    "NW-PLAN-2",
-                    foot,
-                    format!("route {i}: foot-only profile, all legs on foot: {foot}"),
-                );
+        for (base, modes) in [(100, ModeSet::FOOT_ONLY), (200, ModeSet::ALL)] {
+            let req = request(site, base + i as u32, a, b, modes);
+            let p = match w.plan(&req, &NoOverlay) {
+                Err(PlanError::Unsupported) => {
+                    r.rule(
+                        "NW-PLAN-1",
+                        !multimodal,
+                        format!(
+                            "route {i} ({modes:?}): plan unsupported (multimodal claimed: {multimodal})"
+                        ),
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    r.rule(
+                        "NW-PLAN-1",
+                        false,
+                        format!("route {i} ({modes:?}): no plan: {e:?}"),
+                    );
+                    continue;
+                }
+                Ok(p) => p,
+            };
+            let shape = plan_shape(&p, &req, site.snap);
+            r.rule(
+                "NW-PLAN-1",
+                shape.is_ok(),
+                format!("route {i} ({modes:?}): {} legs: {shape:?}", p.legs.len()),
+            );
+            let in_profile = p.legs.iter().all(|l| modes.contains(l.mode));
+            let foot =
+                modes != ModeSet::FOOT_ONLY || p.legs.iter().all(|l| l.mode == LegMode::Foot);
+            r.rule(
+                "NW-PLAN-2",
+                foot && in_profile,
+                format!(
+                    "route {i} ({modes:?}): legs in the profile {in_profile}, foot-only kept {foot}"
+                ),
+            );
+            if multimodal {
+                // only a backend that holds plans owes unique ids (a single-domain one may number each plan 1)
                 let unique = !held.iter().any(|(id, _)| *id == p.id);
                 r.rule(
                     "NW-PLAN-3",
                     unique,
-                    format!("route {i}: plan id {:?} unique while held", p.id),
+                    format!(
+                        "route {i} ({modes:?}): plan id {:?} unique while held",
+                        p.id
+                    ),
                 );
                 held.push((p.id, req.entity));
-                made.push(p);
             }
+            // the same request again while the first is held
+            if multimodal && let Ok(q) = w.plan(&req, &NoOverlay) {
+                let unique = !held.iter().any(|(id, _)| *id == q.id);
+                r.rule(
+                    "NW-PLAN-3",
+                    unique,
+                    format!(
+                        "route {i} ({modes:?}): asked again while {:?} is held, got {:?}",
+                        p.id, q.id
+                    ),
+                );
+                held.push((q.id, req.entity));
+            }
+            made.push((req, p));
         }
     }
     if multimodal {
@@ -383,37 +538,32 @@ fn plans<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
                 ),
             );
         }
-        let never = PlanId(u32::MAX - 7);
-        let c = w.check_plan(never, EntityId::new(1, 0), site.now);
-        r.rule(
-            "NW-PLAN-4",
-            c == Err(ReplanReason::UnknownPlan),
-            format!("a plan never made: {c:?}"),
-        );
+        for never in [PlanId(u32::MAX - 7), PlanId(u32::MAX)] {
+            let c = w.check_plan(never, EntityId::new(1, 0), site.now);
+            r.rule(
+                "NW-PLAN-4",
+                c == Err(ReplanReason::UnknownPlan),
+                format!("a plan never made ({never:?}): {c:?}"),
+            );
+        }
     }
-    // Determinism across fresh worlds: the same requests in the same order.
-    let mut w2 = make();
-    for (i, (&(a, b), p)) in site.routes.iter().zip(&made).enumerate() {
-        let req = request(site, 100 + i as u32, a, b, ModeSet::FOOT_ONLY);
-        let q = w2.plan(&req, &NoOverlay);
+    // Determinism across fresh worlds: each request on its own fresh world, everything but the id.
+    for (i, (req, p)) in made.iter().enumerate() {
+        let q = make().plan(req, &NoOverlay);
+        let same = matches!(&q, Ok(q) if NavPlan { id: p.id, ..q.clone() } == *p);
         r.rule(
             "NW-PLAN-5",
-            q.as_ref() == Ok(p),
-            format!(
-                "route {i}: the same plan on a fresh world: {}",
-                q.as_ref() == Ok(p)
-            ),
+            same,
+            format!("plan {i}: the same plan on a fresh world: {same}"),
         );
     }
 }
 
 fn events<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
     let mut w = make();
+    let caps = w.capabilities();
     let v0 = w.version();
-    let c = w.apply_event(&NavEvent::Custom(NavEventRecord {
-        kind: UNKNOWN_CUSTOM_KIND,
-        payload: vec![1, 2, 3],
-    }));
+    let c = w.apply_event(&unknown_custom());
     let v1 = w.version();
     r.rule(
         "NW-EV-1",
@@ -436,12 +586,23 @@ fn events<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
         trace_a.push((c, v));
         prev = v;
     }
+    let structural = site.world_events.iter().any(|ev| {
+        !matches!(
+            ev,
+            NavEvent::SeatOccupancy { .. } | NavEvent::VehicleGone { .. } | NavEvent::Custom(_)
+        )
+    });
+    if caps.events && structural {
+        let changed = trace_a.iter().any(|(c, _)| c.world_changed);
+        r.rule(
+            "NW-EV-6",
+            changed,
+            format!("a structural event among the site's changed the world: {changed}"),
+        );
+    }
     // A fresh world given the same sequence answers the same.
     let mut w2 = make();
-    let _ = w2.apply_event(&NavEvent::Custom(NavEventRecord {
-        kind: UNKNOWN_CUSTOM_KIND,
-        payload: vec![1, 2, 3],
-    }));
+    let _ = w2.apply_event(&unknown_custom());
     let trace_b: Vec<_> = site
         .world_events
         .iter()
@@ -463,6 +624,44 @@ fn events<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
             same_paths
         ),
     );
+    // Observe with no vehicles and no pending work.
+    let mut w3 = make();
+    let v = w3.version();
+    let before: Vec<_> = site
+        .routes
+        .iter()
+        .map(|&(a, b)| w3.find_path(a, b, site.domain, &NoOverlay))
+        .collect();
+    w3.observe(Tick(site.now.0 + 1), &[]);
+    let after: Vec<_> = site
+        .routes
+        .iter()
+        .map(|&(a, b)| w3.find_path(a, b, site.domain, &NoOverlay))
+        .collect();
+    r.rule(
+        "NW-EV-4",
+        w3.version() == v && before == after,
+        format!(
+            "observe with no vehicles: version {v} -> {}, same paths {}",
+            w3.version(),
+            before == after
+        ),
+    );
+    // Each event twice in a row: the second changes nothing.
+    let mut w4 = make();
+    for (i, ev) in site.world_events.iter().enumerate() {
+        let _ = w4.apply_event(ev);
+        let v = w4.version();
+        let again = w4.apply_event(ev);
+        r.rule(
+            "NW-EV-5",
+            !again.world_changed && w4.version() == v,
+            format!(
+                "event {i} {ev:?} again: change {again:?}, version {v} -> {}",
+                w4.version()
+            ),
+        );
+    }
 }
 
 fn tactics<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
@@ -616,7 +815,12 @@ fn avoid<W: NavWorld>(make: &dyn Fn() -> W, r: &mut Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BackendWorld, NavGrid2D, WaypointFlags, WaypointGraph, WaypointId};
+    use crate::{
+        BackendWorld, NavGrid2D, NavMesh, PolyFlags, PolyId, WaypointFlags, WaypointGraph,
+        WaypointId,
+    };
+    use nemesis_core::SpatialProxy;
+    use nemesis_proto::{Aabb, ObstacleDelta, ObstacleId};
 
     fn graph_world() -> BackendWorld<WaypointGraph> {
         let mut g = WaypointGraph::new();
@@ -640,10 +844,18 @@ mod tests {
             vec![
                 (Vec3::new(0.0, 0.0, 0.0), Vec3::new(20.0, 10.0, 0.0)),
                 (Vec3::new(10.0, 10.0, 0.0), Vec3::new(0.0, 0.0, 0.0)),
+                (Vec3::new(0.5, 0.0, 0.0), Vec3::new(19.5, 10.0, 0.0)),
             ],
             None,
         );
-        s.world_events = vec![NavEvent::ObjectCollapsed { object: 3 }];
+        s.snap = 1.0;
+        s.world_events = vec![
+            NavEvent::LinkState {
+                link: 1,
+                open: true,
+            },
+            NavEvent::ObjectCollapsed { object: 3 },
+        ];
         s.cover = Some(NavCoverQuery {
             center: Vec3::ZERO,
             radius: 10.0,
@@ -660,48 +872,93 @@ mod tests {
     fn a_waypoint_graph_world_conforms() {
         let r = check(&graph_world, &site());
         r.assert_ok();
-        // The single-domain backend: paths, determinism, events and the "unsupported" side of the tactics.
+        // The single-domain backend: paths, adapters, determinism, events and the "unsupported" side of the tactics.
         for rule in [
             "NW-PATH-1",
             "NW-PATH-2",
+            "NW-ADAPT-1",
             "NW-PLAN-1",
             "NW-PLAN-5",
             "NW-EV-1",
             "NW-EV-2",
             "NW-EV-3",
+            "NW-EV-4",
+            "NW-EV-5",
             "NW-CAP-1",
         ] {
             assert!(r.rules().contains(&rule), "{rule} not checked: {r:?}");
         }
     }
 
-    #[test]
-    fn a_grid_world_conforms() {
-        let make = || {
-            let mut spatial = nemesis_core::SpatialProxy::new();
-            spatial.apply_delta(&nemesis_proto::ObstacleDelta::Upsert {
-                id: nemesis_proto::ObstacleId(1),
-                bounds: nemesis_proto::Aabb::new(
-                    Vec3::new(-1.0, -6.0, 0.0),
-                    Vec3::new(1.0, 6.0, 3.0),
-                ),
+    fn grid_world(wall: bool) -> BackendWorld<NavGrid2D> {
+        let mut spatial = SpatialProxy::new();
+        if wall {
+            spatial.apply_delta(&ObstacleDelta::Upsert {
+                id: ObstacleId(1),
+                bounds: Aabb::new(Vec3::new(-1.0, -6.0, 0.0), Vec3::new(1.0, 6.0, 3.0)),
                 blocks_sight: true,
                 blocks_movement: true,
             });
-            let bounds =
-                nemesis_proto::Aabb::new(Vec3::new(-12.0, -12.0, 0.0), Vec3::new(12.0, 12.0, 4.0));
-            BackendWorld::new(NavGrid2D::from_spatial(bounds, 1.0, 0.4, 1.0, &spatial))
+        }
+        let bounds = Aabb::new(Vec3::new(-12.0, -12.0, 0.0), Vec3::new(12.0, 12.0, 4.0));
+        BackendWorld::new(NavGrid2D::from_spatial(bounds, 1.0, 0.4, 1.0, &spatial))
+    }
+
+    #[test]
+    fn a_grid_world_conforms() {
+        let route = (Vec3::new(-8.0, 0.0, 1.0), Vec3::new(8.0, 0.0, 1.0));
+        for wall in [false, true] {
+            let mut s = Site::new(
+                LocomotionDomain::Foot,
+                vec![route],
+                Some(Vec3::new(-500.0, -500.0, 1.0)),
+            );
+            s.snap = 1.0;
+            let r = check(&|| grid_world(wall), &s);
+            r.assert_ok();
+            for rule in ["NW-PATH-1", "NW-NEAR-2", "NW-ADAPT-1"] {
+                assert!(
+                    r.rules().contains(&rule),
+                    "{rule} not checked (wall {wall})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_mesh_world_conforms() {
+        let make = || {
+            let mut m = NavMesh::new(1.5);
+            let square = |x0: f32| {
+                vec![
+                    Vec3::new(x0, -4.0, 0.0),
+                    Vec3::new(x0 + 8.0, -4.0, 0.0),
+                    Vec3::new(x0 + 8.0, 4.0, 0.0),
+                    Vec3::new(x0, 4.0, 0.0),
+                ]
+            };
+            m.add_polygon(PolyId(1), square(-8.0), PolyFlags::WALKABLE);
+            m.add_polygon(PolyId(2), square(0.0), PolyFlags::WALKABLE);
+            m.connect_portal_edge(
+                PolyId(1),
+                PolyId(2),
+                Vec3::new(0.0, -4.0, 0.0),
+                Vec3::new(0.0, 4.0, 0.0),
+                1.0,
+            );
+            BackendWorld::new(m)
         };
         let mut s = Site::new(
             LocomotionDomain::Foot,
-            vec![(Vec3::new(-8.0, 0.0, 1.0), Vec3::new(8.0, 0.0, 1.0))],
-            Some(Vec3::new(-500.0, -500.0, 1.0)),
+            vec![(Vec3::new(-6.0, 0.0, 0.0), Vec3::new(6.0, 1.0, 0.0))],
+            None,
         );
-        s.snap = 2.5;
+        s.snap = 0.5;
         check(&make, &s).assert_ok();
     }
 
-    /// A broken backend fails the rules it breaks (the suite is not vacuous).
+    /// A broken backend fails the rules it breaks (the suite is not vacuous): paths that ignore the route and change
+    /// every call, events that all claim a change, tactics answered without the capability.
     #[test]
     fn a_world_that_breaks_the_rules_is_caught() {
         #[derive(Debug)]
@@ -719,7 +976,6 @@ mod tests {
                 _d: LocomotionDomain,
                 _c: &dyn crate::CostOverlay,
             ) -> Option<crate::NavPath> {
-                // A path that ignores the route and changes every call.
                 self.version.set(self.version.get() + 1);
                 Some(crate::NavPath {
                     waypoints: vec![Vec3::new(self.version.get() as f32 * 100.0, 0.0, 0.0)],
@@ -754,12 +1010,59 @@ mod tests {
         for rule in [
             "NW-PATH-1",
             "NW-PATH-2",
+            "NW-ADAPT-1",
             "NW-NEAR-2",
             "NW-PLAN-1",
             "NW-EV-1",
             "NW-EV-2",
+            "NW-EV-5",
             "NW-CAP-1",
         ] {
+            assert!(failed.contains(&rule), "{rule} not caught: {failed:?}");
+        }
+    }
+
+    /// A world whose version goes back and whose path ends elsewhere is caught too.
+    #[test]
+    fn a_world_whose_version_goes_back_is_caught() {
+        #[derive(Debug)]
+        struct Broken(u64);
+        impl NavWorld for Broken {
+            fn is_traversable(&self, _p: Vec3, _d: LocomotionDomain) -> bool {
+                true
+            }
+            fn find_path(
+                &self,
+                start: Vec3,
+                _goal: Vec3,
+                _d: LocomotionDomain,
+                _c: &dyn CostOverlay,
+            ) -> Option<crate::NavPath> {
+                Some(crate::NavPath {
+                    waypoints: vec![start, start + Vec3::new(1.0, 0.0, 0.0)],
+                })
+            }
+            fn apply_event(&mut self, _e: &NavEvent) -> crate::NavChange {
+                self.0 = self.0.saturating_sub(1);
+                crate::NavChange {
+                    world_changed: true,
+                    vehicles_changed: false,
+                }
+            }
+            fn version(&self) -> u64 {
+                self.0
+            }
+        }
+        let mut s = Site::new(
+            LocomotionDomain::Foot,
+            vec![(Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0))],
+            None,
+        );
+        s.snap = 0.5;
+        s.world_events = vec![NavEvent::ObjectCollapsed { object: 1 }];
+        let r = check(&|| Broken(5), &s);
+        let failed: Vec<&str> = r.failures().iter().map(|c| c.rule).collect();
+        for rule in ["NW-PATH-1", "NW-EV-1", "NW-EV-2", "NW-EV-5"] {
             assert!(failed.contains(&rule), "{rule} not caught: {failed:?}");
         }
     }
