@@ -17,6 +17,8 @@ use nemesis_proto::{
 };
 use nemesis_sim::SimArena;
 
+mod ratchet;
+
 const GUN: EntityId = EntityId::new(0x1_0000, 0);
 
 #[derive(Debug, Default, PartialEq)]
@@ -149,5 +151,8 @@ fn a_gun_the_game_forbids_to_bots_is_never_mounted() {
 
 #[test]
 fn gun_runs_replay_identically() {
-    assert_eq!(run(true, 400, 900), run(true, 400, 900));
+    let a = run(true, 400, 900);
+    assert_eq!(a, run(true, 400, 900));
+    // No state hash comes out of this scenario: its measured outcome is the recorded value.
+    ratchet::check("phase14_gun", &format!("{a:?}"));
 }
