@@ -15,9 +15,12 @@ pub struct ProtocolVersion {
 /// History: 0.1 initial contract; 0.2 adds `WorldEvent::Nav` (recorded navigation-world events, round CW12); 0.3
 /// adds the entity flags `SPRINTING`, `FIRING` and `SPOTTED` (concealment cues, round BOT-17; older readers ignore
 /// unknown flag bits); 0.4 adds the action flags `FIRE_COUNTERMEASURE`, `GEAR_UP` and `MELEE` (bits 16-18, rounds
-/// BOT-15 / BOT-44; a 0.3 host never sees them unless it asks for them and maps unknown action bits to no input).
-/// Readers accept any minor of their major; a 0.1 reader rejects a 0.2 stream only if it carries a `Nav` event.
-pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 0, minor: 4 };
+/// BOT-15 / BOT-44; a 0.3 host never sees them unless it asks for them and maps unknown action bits to no input);
+/// 0.5 adds `EntityUpdate::faction` and `EntityUpdate::domain` (round BOT-PROTO-05: an entity's side and locomotion
+/// domain follow it every update, not only its spawn; `None`, what a 0.4 host sends, keeps the value it had).
+/// Readers accept any minor of their major; a 0.1 reader rejects a 0.2 stream only if it carries a `Nav` event, and a
+/// 0.4 reader a 0.5 stream only if a frame's updates carry a side or a domain (replay frame tag 2).
+pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 0, minor: 5 };
 
 /// Locomotion domain of an entity (supports combined arms without hardcoding unit types).
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Default, Debug)]
@@ -223,6 +226,12 @@ pub struct EntityUpdate {
     pub velocity: Vec3,
     pub health: f32,
     pub flags: EntityStateFlags,
+    /// The entity's side now (protocol 0.5, round BOT-PROTO-05): a player who changes team changes side on this
+    /// update. `None` keeps the side it had (a 0.4 host's updates).
+    pub faction: Option<FactionId>,
+    /// The entity's locomotion domain now (protocol 0.5): a soldier who boards a tank is `Tracked` on this update,
+    /// `Foot` again when it gets out. `None` keeps the domain it had (a 0.4 host's updates).
+    pub domain: Option<LocomotionDomain>,
 }
 
 /// Static or dynamic obstacle mutation applied to the owned spatial proxy.

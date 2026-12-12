@@ -1,5 +1,5 @@
 /*
- * Nemesis C ABI Header (Protocol 0.1)
+ * Nemesis C ABI Header (Protocol 0.5; take abi_version from nemesis_abi_version())
  * Engine-agnostic autonomous intelligence and orchestration framework.
  * Coordinate convention: Right-handed, Z-up, meters.
  */
@@ -67,6 +67,9 @@ typedef struct NemesisEntityUpdate {
     NemesisVec3 velocity;
     float health;
     uint32_t flags;
+    uint16_t faction_id;        /* protocol 0.5: the side now, if identity_flags bit 0 */
+    uint8_t locomotion_domain;  /* protocol 0.5: the domain now, if identity_flags bit 1 */
+    uint8_t identity_flags;     /* 0 keeps both */
 } NemesisEntityUpdate;
 
 typedef struct NemesisObstacleDelta {

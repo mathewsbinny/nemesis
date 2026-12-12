@@ -108,6 +108,12 @@ pub struct NemesisEntityUpdate {
     pub velocity: NemesisVec3,
     pub health: f32,
     pub flags: u32,
+    /// The entity's side now (protocol 0.5); read when `identity_flags` bit 0 is set.
+    pub faction_id: u16,
+    /// The entity's `LocomotionDomain` now (protocol 0.5); read when `identity_flags` bit 1 is set.
+    pub locomotion_domain: u8,
+    /// Bit 0: `faction_id` is set; bit 1: `locomotion_domain` is set. `0` keeps both as they were.
+    pub identity_flags: u8,
 }
 
 /// Static or dynamic obstacle mutation record.
@@ -976,6 +982,15 @@ pub unsafe extern "C" fn nemesis_world_step(
                 velocity: u.velocity.into(),
                 health: u.health,
                 flags: EntityStateFlags(u.flags),
+                faction: (u.identity_flags & 1 != 0).then_some(FactionId(u.faction_id)),
+                domain: if u.identity_flags & 2 != 0 {
+                    match LocomotionDomain::from_u8(u.locomotion_domain) {
+                        Some(d) => Some(d),
+                        None => return NemesisStatus::InvalidArgument,
+                    }
+                } else {
+                    None
+                },
             });
         }
     }

@@ -368,6 +368,13 @@ impl NemesisRuntime {
                 h.current = upd.health;
             }
             self.components.flags.insert(id, upd.flags);
+            // Protocol 0.5 (round BOT-PROTO-05): the side and domain follow the entity; `None` keeps them.
+            if let Some(f) = upd.faction {
+                self.components.factions.insert(id, f);
+            }
+            if let Some(d) = upd.domain {
+                self.components.domains.insert(id, d);
+            }
         }
 
         for &despawn_id in &input.despawns {

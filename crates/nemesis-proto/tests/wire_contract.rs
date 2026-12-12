@@ -17,7 +17,7 @@ use nemesis_proto::{
 fn the_protocol_version_is_pinned() {
     assert_eq!(
         CURRENT_PROTOCOL_VERSION,
-        ProtocolVersion { major: 0, minor: 4 }
+        ProtocolVersion { major: 0, minor: 5 }
     );
 }
 
@@ -135,6 +135,9 @@ fn every_kind() -> ReplayFile {
         velocity: Vec3::ZERO,
         health: 10.0,
         flags: EntityStateFlags::PRONE,
+        // A 0.4 host's update (no side, no domain): the 0.4 frame layout.
+        faction: None,
+        domain: None,
     });
     input.despawns.push(EntityId::new(7, 3));
     input.obstacle_deltas.push(ObstacleDelta::Upsert {
@@ -189,7 +192,7 @@ fn replay_bytes_are_pinned() {
     let b = r.encode();
     // The header: magic, protocol version, seed, the four capability flags.
     assert_eq!(&b[..4], b"NEMR", "magic");
-    assert_eq!(&b[4..8], &[0, 0, 4, 0], "protocol 0.4, little-endian");
+    assert_eq!(&b[4..8], &[0, 0, 5, 0], "protocol 0.5, little-endian");
     assert_eq!(&b[8..16], &0xDEAD_BEEF_u64.to_le_bytes());
     assert_eq!(&b[16..20], &[1, 0, 1, 0], "capability flags");
     // The whole stream (every input and event kind).
@@ -202,9 +205,10 @@ fn replay_bytes_are_pinned() {
 }
 
 const PINNED_LEN: usize = 301;
-// Re-pinned for protocol 0.4 (was 0xf6de8627cd148e30 at 0.3): the header carries the version, so byte 6 changes
-// and with it the hash; the length and every other byte are as at 0.3 (`protocol_0_3_and_0_4_peers_still_talk`).
-const PINNED_FNV: u64 = 0x40b58c0fda9a6095;
+// Re-pinned for protocol 0.4 (was 0xf6de8627cd148e30 at 0.3), then 0.5 (was 0x40b58c0fda9a6095 at 0.4): the header
+// carries the version, so byte 6 changes and with it the hash; the length and every other byte are as at 0.3
+// (`protocol_0_3_and_0_4_peers_still_talk`, `protocol_0_4_and_0_5_peers`).
+const PINNED_FNV: u64 = 0x9647_0673_2e19_0f3a;
 
 #[test]
 fn a_reader_takes_any_minor_and_refuses_another_major() {
@@ -223,7 +227,9 @@ fn a_reader_takes_any_minor_and_refuses_another_major() {
 /// decodes the other's stream, and a 0.3 host reading a 0.4 command sees its own bits 0-15 unchanged.
 #[test]
 fn protocol_0_3_and_0_4_peers_still_talk() {
-    let v04 = every_kind();
+    let mut v04 = every_kind();
+    v04.header.protocol_version = ProtocolVersion { major: 0, minor: 4 };
+    v04.header.capabilities.protocol_version = v04.header.protocol_version;
     let mut v03 = every_kind();
     v03.header.protocol_version = ProtocolVersion { major: 0, minor: 3 };
     // The decoder fills the capabilities' version from the header (it is not written twice).
@@ -254,4 +260,64 @@ fn protocol_0_3_and_0_4_peers_still_talk() {
         let expected = bit == 0 || bit == 15;
         assert_eq!(cmd.contains(known), expected, "0.3 bit {bit}");
     }
+}
+
+/// Protocol 0.5 (round BOT-PROTO-05) adds `EntityUpdate::faction` and `::domain`. A frame whose updates carry
+/// neither keeps the 0.4 layout, so a recording from a 0.4-style host differs from 0.4 in the minor version byte
+/// only and each side decodes the other's. A frame that carries them ends in tag 2 instead of the hash tag (0 or
+/// 1): the 0.4 decoder refuses it with `InvalidTag { context: "expected_state_hash", tag: 2 }` (the 0.2 rule for
+/// `Nav` events), never misreads it. A 0.5 reader takes a 0.4 update as "side and domain unchanged" (`None`).
+#[test]
+fn protocol_0_4_and_0_5_peers() {
+    let v05 = every_kind();
+    let mut v04 = every_kind();
+    v04.header.protocol_version = ProtocolVersion { major: 0, minor: 4 };
+    v04.header.capabilities.protocol_version = v04.header.protocol_version;
+    let (b05, b04) = (v05.encode(), v04.encode());
+    assert_eq!(b05.len(), b04.len());
+    let differing: Vec<usize> = (0..b05.len()).filter(|&i| b05[i] != b04[i]).collect();
+    assert_eq!(differing, vec![6], "only the minor version byte differs");
+    let decoded = ReplayFile::decode(&b04);
+    assert_eq!(decoded, Ok(v04));
+    let update = &decoded
+        .as_ref()
+        .map(|r| r.frames[0].input.updates[0].clone())
+        .ok();
+    assert_eq!(
+        update.as_ref().map(|u| (u.faction, u.domain)),
+        Some((None, None)),
+        "a 0.4 update keeps the side and domain"
+    );
+
+    // A 0.5 update with a side and a domain: the same frame, then tag 2, the hash option, and per update a
+    // presence byte (bit 0 side, bit 1 domain), the side (u16 LE) and the domain (u8).
+    let mut with = every_kind();
+    with.frames[0].input.updates[0].faction = Some(FactionId(0x0102));
+    with.frames[0].input.updates[0].domain = Some(LocomotionDomain::Tracked);
+    let bw = with.encode();
+    let hash_at = b05.len() - 9;
+    assert_eq!(
+        &b05[hash_at..],
+        &[&[1u8][..], &0x0123_4567_89AB_CDEF_u64.to_le_bytes()].concat()[..]
+    );
+    assert_eq!(
+        &bw[..hash_at],
+        &b05[..hash_at],
+        "the frame body is the 0.4 layout"
+    );
+    assert_eq!(
+        &bw[hash_at..],
+        &[
+            &[2u8, 1][..],
+            &0x0123_4567_89AB_CDEF_u64.to_le_bytes(),
+            &[0b11, 0x02, 0x01, 2],
+        ]
+        .concat()[..]
+    );
+    assert_eq!(ReplayFile::decode(&bw), Ok(with.clone()));
+
+    // A stream headed 0.4 cannot carry them: the writer leaves them out (the 0.4 bytes).
+    let mut as04 = with;
+    as04.header.protocol_version = ProtocolVersion { major: 0, minor: 4 };
+    assert_eq!(as04.encode(), b04);
 }

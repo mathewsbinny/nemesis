@@ -12,6 +12,11 @@ use crate::protocol::{
 
 const REPLAY_MAGIC: [u8; 4] = *b"NEMR";
 
+/// The first protocol whose frames may carry the updates' sides and domains (frame tag 2).
+const IDENTITY_UPDATES: ProtocolVersion = ProtocolVersion { major: 0, minor: 5 };
+const UPDATE_HAS_FACTION: u8 = 1 << 0;
+const UPDATE_HAS_DOMAIN: u8 = 1 << 1;
+
 /// Error returned while decoding a `.nemreplay` binary stream.
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub enum ReplayError {
@@ -81,15 +86,39 @@ impl ReplayFile {
         w.bool(self.header.capabilities.supports_dynamic_obstacles);
         w.bool(self.header.capabilities.supports_vehicles);
 
+        // Protocol 0.5: a frame whose updates carry a side or a domain ends in tag 2 (the hash option, then the
+        // updates' sides and domains in update order), which a 0.4 reader refuses cleanly; any other frame is the
+        // 0.4 layout. A stream headed older than 0.5 cannot carry them and leaves them out.
+        let identity = self.header.protocol_version >= IDENTITY_UPDATES;
         w.u32(self.frames.len() as u32);
         for frame in &self.frames {
             encode_input(&mut w, &frame.input);
-            match frame.expected_state_hash {
-                Some(h) => {
-                    w.u8(1);
-                    w.u64(h);
+            let updates = &frame.input.updates;
+            if identity
+                && updates
+                    .iter()
+                    .any(|u| u.faction.is_some() || u.domain.is_some())
+            {
+                w.u8(2);
+                encode_hash(&mut w, frame.expected_state_hash);
+                for u in updates {
+                    let mut has = 0;
+                    if u.faction.is_some() {
+                        has |= UPDATE_HAS_FACTION;
+                    }
+                    if u.domain.is_some() {
+                        has |= UPDATE_HAS_DOMAIN;
+                    }
+                    w.u8(has);
+                    if let Some(f) = u.faction {
+                        w.u16(f.0);
+                    }
+                    if let Some(d) = u.domain {
+                        w.u8(d as u8);
+                    }
                 }
-                None => w.u8(0),
+            } else {
+                encode_hash(&mut w, frame.expected_state_hash);
             }
         }
         w.buf
@@ -125,16 +154,35 @@ impl ReplayFile {
         let frame_count = r.u32()? as usize;
         let mut frames = Vec::with_capacity(frame_count.min(4096));
         for _ in 0..frame_count {
-            let input = decode_input(&mut r)?;
+            let mut input = decode_input(&mut r)?;
             let expected_state_hash = match r.u8()? {
-                0 => None,
-                1 => Some(r.u64()?),
-                tag => {
-                    return Err(ReplayError::InvalidTag {
-                        context: "expected_state_hash",
-                        tag,
-                    });
+                // Protocol 0.5: the hash option, then each update's side and domain.
+                2 => {
+                    let hash = decode_hash(&mut r)?;
+                    for u in &mut input.updates {
+                        let has = r.u8()?;
+                        if has & !(UPDATE_HAS_FACTION | UPDATE_HAS_DOMAIN) != 0 {
+                            return Err(ReplayError::InvalidTag {
+                                context: "EntityUpdate.identity",
+                                tag: has,
+                            });
+                        }
+                        if has & UPDATE_HAS_FACTION != 0 {
+                            u.faction = Some(FactionId(r.u16()?));
+                        }
+                        if has & UPDATE_HAS_DOMAIN != 0 {
+                            let tag = r.u8()?;
+                            u.domain = Some(LocomotionDomain::from_u8(tag).ok_or(
+                                ReplayError::InvalidTag {
+                                    context: "EntityUpdate.domain",
+                                    tag,
+                                },
+                            )?);
+                        }
+                    }
+                    hash
                 }
+                tag => decode_hash_tag(&mut r, tag)?,
             };
             frames.push(ReplayFrame {
                 input,
@@ -150,6 +198,32 @@ impl ReplayFile {
             },
             frames,
         })
+    }
+}
+
+fn encode_hash(w: &mut Writer, hash: Option<u64>) {
+    match hash {
+        Some(h) => {
+            w.u8(1);
+            w.u64(h);
+        }
+        None => w.u8(0),
+    }
+}
+
+fn decode_hash(r: &mut Reader<'_>) -> Result<Option<u64>, ReplayError> {
+    let tag = r.u8()?;
+    decode_hash_tag(r, tag)
+}
+
+fn decode_hash_tag(r: &mut Reader<'_>, tag: u8) -> Result<Option<u64>, ReplayError> {
+    match tag {
+        0 => Ok(None),
+        1 => Ok(Some(r.u64()?)),
+        tag => Err(ReplayError::InvalidTag {
+            context: "expected_state_hash",
+            tag,
+        }),
     }
 }
 
@@ -341,6 +415,9 @@ fn decode_input(r: &mut Reader<'_>) -> Result<WorldStepInput, ReplayError> {
             velocity: decode_vec3(r)?,
             health: r.f32()?,
             flags: EntityStateFlags(r.u32()?),
+            // Protocol 0.5: filled in from the frame's tag-2 tail, if any.
+            faction: None,
+            domain: None,
         });
     }
 
@@ -658,6 +735,54 @@ mod tests {
             decoded.map(|r| r.header.protocol_version),
             Ok(ProtocolVersion { major: 0, minor: 1 })
         );
+    }
+
+    #[test]
+    fn replay_roundtrips_update_sides_and_domains() {
+        let mut input = WorldStepInput::empty(Tick(4), 1.0 / 30.0);
+        for (i, (faction, domain)) in [
+            (Some(FactionId(2)), Some(LocomotionDomain::Tracked)),
+            (None, None),
+            (Some(FactionId(1)), None),
+            (None, Some(LocomotionDomain::Foot)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            input.updates.push(EntityUpdate {
+                entity_id: EntityId::new(i as u32, 0),
+                transform: Transform::from_position(Vec3::new(i as f32, 0.0, 0.0)),
+                velocity: Vec3::ZERO,
+                health: 100.0,
+                flags: EntityStateFlags::ALIVE,
+                faction,
+                domain,
+            });
+        }
+        let replay = ReplayFile {
+            header: ReplayHeader {
+                protocol_version: CURRENT_PROTOCOL_VERSION,
+                seed: WorldSeed(5),
+                capabilities: HostCapabilities::default(),
+            },
+            frames: vec![
+                ReplayFrame {
+                    input: input.clone(),
+                    expected_state_hash: Some(7),
+                },
+                ReplayFrame {
+                    input,
+                    expected_state_hash: None,
+                },
+            ],
+        };
+        let bytes = replay.encode();
+        assert_eq!(ReplayFile::decode(&bytes), Ok(replay));
+        // A bad domain is an error, not a panic.
+        let mut bad = bytes.clone();
+        let last = bad.len() - 1;
+        bad[last] = 99;
+        assert!(ReplayFile::decode(&bad).is_err());
     }
 
     #[test]

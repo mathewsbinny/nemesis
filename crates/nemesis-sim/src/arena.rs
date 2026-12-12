@@ -165,6 +165,21 @@ impl SimArena {
         }
     }
 
+    /// Moves an entity to another side (a player changing team); sent on its next update (protocol 0.5).
+    pub fn set_faction(&mut self, id: EntityId, faction: FactionId) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            e.faction = faction;
+        }
+    }
+
+    /// Sets an entity's locomotion domain (a soldier boarding a tank: `Tracked`; out again: `Foot`); sent on its
+    /// next update (protocol 0.5).
+    pub fn set_domain(&mut self, id: EntityId, domain: LocomotionDomain) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            e.domain = domain;
+        }
+    }
+
     /// Builds the `WorldStepInput` snapshot/delta for `tick`.
     pub fn build_step_input(&mut self, tick: Tick) -> WorldStepInput {
         let mut input = WorldStepInput::empty(tick, self.dt_seconds);
@@ -204,6 +219,9 @@ impl SimArena {
                 velocity: ent.velocity,
                 health: ent.health,
                 flags: ent.flags,
+                // A 0.5 host: the side and domain on every update.
+                faction: Some(ent.faction),
+                domain: Some(ent.domain),
             });
         }
 

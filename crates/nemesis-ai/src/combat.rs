@@ -80,6 +80,16 @@ pub enum TacticalIntent {
 }
 
 /// The agent driving a squad member (rides).
+/// `entity` is in the world on a side that is not hostile to `side` (a teammate, or of no side). An entity the
+/// world no longer holds is not: a remembered contact of unknown side keeps its record.
+fn known_teammate(world: &WorldView<'_>, side: FactionId, entity: EntityId) -> bool {
+    world
+        .components
+        .factions
+        .get(entity)
+        .is_some_and(|f| !side.hostile_to(Some(*f)))
+}
+
 fn agent_of_member(squads: &GameSquads, team: FactionId, member: MemberId) -> Option<AgentId> {
     squads
         .squads(team)
@@ -1304,6 +1314,7 @@ impl TacticalAgentManager {
         }
 
         self.command_graph.pump_messages(world.tick);
+        self.purge_pictures(world);
 
         // Refresh faction influence maps from squad SituationPictures (never ground truth).
         for map in self.influence_maps.values_mut() {
@@ -1421,6 +1432,27 @@ impl TacticalAgentManager {
     /// The team plan -> squad orders step (every 10 ticks; the board keeps the 20 s hysteresis), each squad's
     /// order written into its node, and the request boards: expiry and claims (every 15 ticks). Does nothing
     /// without game squads.
+    /// Every squad's (and higher echelon's) picture keeps only who is still an enemy of its side: a contact who
+    /// changed team (protocol 0.5, round BOT-PROTO-05) leaves every picture of its new side on that tick, and a
+    /// contact's recorded side follows the live one.
+    fn purge_pictures(&mut self, world: &WorldView<'_>) {
+        let ids: Vec<CommandNodeId> = self.command_graph.nodes().map(|n| n.id).collect();
+        for id in ids {
+            let Some(node) = self.command_graph.node_mut(id) else {
+                continue;
+            };
+            let side = node.faction;
+            node.picture
+                .contacts
+                .retain(|&e, _| !known_teammate(world, side, e));
+            for (e, rec) in &mut node.picture.contacts {
+                if let Some(&f) = world.components.factions.get(*e) {
+                    rec.faction = Some(f);
+                }
+            }
+        }
+    }
+
     fn step_game_squads(&mut self, world: &WorldView<'_>, zones: &[ZoneObjective]) {
         let teams: Vec<FactionId> = self.game_squads.teams().collect();
         if teams.is_empty() {
@@ -2037,7 +2069,10 @@ impl AgentController for TacticalAgentManager {
         st.belief
             .update_with(agent.entity_id, my_faction, &self.sensor, world, &ctx);
         for rep_contact in shared_contacts {
-            st.belief.ingest_report(rep_contact, world.tick);
+            // A callout of someone now on this agent's side (it changed team since; protocol 0.5) is stale.
+            if !known_teammate(world, my_faction, rep_contact.entity_id) {
+                st.belief.ingest_report(rep_contact, world.tick);
+            }
         }
 
         // Report directly sensed contacts upward to parent squad CommandNode.

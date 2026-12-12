@@ -572,8 +572,12 @@ impl BeliefState {
                 continue;
             }
             let other_faction = world.components.factions.get(other_id).copied();
-            // Allies and entities of no side (an empty vehicle, a spectator) are not contacts.
+            // Allies and entities of no side (an empty vehicle, a spectator) are not contacts. A side is live
+            // (protocol 0.5, round BOT-PROTO-05): an enemy who changes team stops being a contact, with its meter
+            // and every cue this agent kept on it, on the first tick it is on the other side; heard and hit-by
+            // contacts of a teammate (friendly fire) go the same way.
             if !self_faction.hostile_to(other_faction) {
+                self.forget(other_id);
                 continue;
             }
 
@@ -742,7 +746,16 @@ impl BeliefState {
                 } if victim == self_entity => {
                     self.last_damaged_tick = Some(now);
                     self.last_damage_from = Some(impact_pos);
-                    if let Some(att_id) = attacker {
+                    // A teammate's hit (friendly fire) is felt, but the teammate is no contact (its side is live,
+                    // round BOT-PROTO-05); an attacker of unknown side still is.
+                    let teammate = attacker.is_some_and(|a| {
+                        world
+                            .components
+                            .factions
+                            .get(a)
+                            .is_some_and(|f| !self_faction.hostile_to(Some(*f)))
+                    });
+                    if let Some(att_id) = attacker.filter(|_| !teammate) {
                         let att_pos = world
                             .components
                             .transforms
@@ -965,6 +978,23 @@ impl BeliefState {
             c *= det.cut_shot_me;
         }
         c.clamp(0.0, 1.0)
+    }
+
+    /// Drops everything this agent knows of `target`: its contact, detection meter, and having shot or been heard
+    /// by it (a target that is no longer an enemy; round BOT-PROTO-05).
+    pub fn forget(&mut self, target: EntityId) {
+        self.contacts.remove(&target);
+        self.detections.remove(&target);
+        self.shot_by.remove(&target);
+        self.heard_fire.remove(&target);
+    }
+
+    /// Whether this agent keeps any state on `target` (a contact, a meter, a cue).
+    pub fn knows(&self, target: EntityId) -> bool {
+        self.contacts.contains_key(&target)
+            || self.detections.contains_key(&target)
+            || self.shot_by.contains_key(&target)
+            || self.heard_fire.contains_key(&target)
     }
 
     /// The detection state of a target (none: never in sight, or forgotten).
