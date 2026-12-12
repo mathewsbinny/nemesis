@@ -17,6 +17,7 @@
 //! Deterministic: candidates are ordered by (score, index).
 
 use nemesis_nav::{NavPerch, NavWorld, PerchQuery, PerchRole};
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{FactionId, LocomotionDomain, Tick, Vec3};
 
 /// Overwatch tuning.
@@ -184,7 +185,11 @@ impl Overwatch {
                 let a = (k as f32 + 0.5 * ri as f32) * std::f32::consts::TAU
                     / t.ring_dirs.max(1) as f32;
                 cands.push((
-                    Vec3::new(center.x + r * a.cos(), center.y + r * a.sin(), center.z),
+                    Vec3::new(
+                        center.x + r * a.det_cos(),
+                        center.y + r * a.det_sin(),
+                        center.z,
+                    ),
                     0.0,
                 ));
             }
@@ -194,8 +199,8 @@ impl Overwatch {
         for k in 0..8 {
             let a = k as f32 * std::f32::consts::TAU / 8.0;
             watch.push(Vec3::new(
-                center.x + 25.0 * a.cos(),
-                center.y + 25.0 * a.sin(),
+                center.x + 25.0 * a.det_cos(),
+                center.y + 25.0 * a.det_sin(),
                 center.z,
             ));
         }

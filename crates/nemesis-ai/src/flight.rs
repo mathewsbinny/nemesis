@@ -34,6 +34,7 @@
 //! Deterministic: no clocks; the per-agent draws come from the seed. Frame: Z up, yaw counter-clockwise from +X,
 //! pitch positive nose up, roll positive right wing down; axes positive = nose up / roll right / turn right / climb.
 
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{Vec3, VehicleControlAxes};
 
 /// Gravity, m/s^2.
@@ -94,11 +95,11 @@ impl CraftState {
     }
 
     fn fwd(&self) -> Vec3 {
-        Vec3::new(self.yaw.cos(), self.yaw.sin(), 0.0)
+        Vec3::new(self.yaw.det_cos(), self.yaw.det_sin(), 0.0)
     }
 
     fn right(&self) -> Vec3 {
-        Vec3::new(self.yaw.sin(), -self.yaw.cos(), 0.0)
+        Vec3::new(self.yaw.det_sin(), -self.yaw.det_cos(), 0.0)
     }
 
     fn hspeed(&self) -> f32 {
@@ -318,9 +319,9 @@ impl PilotHands {
         let p = self.phases[k % 4];
         let t = self.t;
         self.wander
-            * (0.6 * (0.35 * t + p).sin()
-                + 0.3 * (0.9 * t + 1.7 * p).sin()
-                + 0.1 * (1.7 * t + 2.3 * p).sin())
+            * (0.6 * (0.35 * t + p).det_sin()
+                + 0.3 * (0.9 * t + 1.7 * p).det_sin()
+                + 0.1 * (1.7 * t + 2.3 * p).det_sin())
     }
 
     /// The controls the craft gets this tick for what the pilot decided now: wander, then the stick's speed limit,
@@ -424,7 +425,7 @@ fn flat(v: Vec3) -> Vec3 {
 }
 
 fn bearing(from: Vec3, to: Vec3) -> f32 {
-    (to.y - from.y).atan2(to.x - from.x)
+    (to.y - from.y).det_atan2(to.x - from.x)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -859,7 +860,7 @@ impl Pilot {
                     let clear = self.hands.clearance_m;
                     let z = wp.z.max(fa.map_or(wp.z, |f| f + clear));
                     let cruise = (speed.max(10.0) * 1.25).min(t.cruise) * self.hands.pace;
-                    let a_brake = G * t.max_tilt.tan() * 0.35;
+                    let a_brake = G * t.max_tilt.det_tan() * 0.35;
                     // Slow into the leg's end; through a waypoint, only for a sharp turn after it.
                     let v = if last {
                         cruise.min((2.0 * a_brake * d).sqrt())
@@ -998,7 +999,7 @@ impl Pilot {
             AttackStage::Run => {
                 // Nose on: the gun is fixed forward, so the nose aims (yaw at the target, a shallow dive).
                 let yaw_err = wrap_pi(face - st.yaw).abs();
-                let los_pitch = (tg.pos.z - st.pos.z).atan2(d);
+                let los_pitch = (tg.pos.z - st.pos.z).det_atan2(d);
                 let pitch_err = (los_pitch - st.pitch).abs();
                 out.aligned = tg.visible
                     && yaw_err < self.hands.cone_rad
@@ -1088,22 +1089,22 @@ impl Pilot {
     ) {
         let t = self.heli;
         let g = self.hands.gain;
-        let a_max = G * t.max_tilt.tan();
+        let a_max = G * t.max_tilt.det_tan();
         let vh = flat(st.vel);
         let mut a = (v_des - vh).scale(t.vel_kp * g) + v_des.scale(t.drag);
         if a.length() > a_max {
             a = a.scale(a_max / a.length());
         }
         let (fwd, right) = (st.fwd(), st.right());
-        let pitch_des = (-(a.dot(fwd) / G).atan()).clamp(-t.max_tilt, t.max_tilt);
-        let roll_des = (a.dot(right) / G).atan().clamp(-t.max_tilt, t.max_tilt);
+        let pitch_des = (-(a.dot(fwd) / G).det_atan()).clamp(-t.max_tilt, t.max_tilt);
+        let roll_des = (a.dot(right) / G).det_atan().clamp(-t.max_tilt, t.max_tilt);
         out.axes.pitch = (t.att_kp * g * (pitch_des - st.pitch) / t.pitch_rate).clamp(-1.0, 1.0);
         out.axes.roll = (t.att_kp * g * (roll_des - st.roll) / t.roll_rate).clamp(-1.0, 1.0);
         // Height: climb-rate loop, the thrust for it at the current tilt, plus the learnt trim.
         let ez = vz_des - st.vel.z;
         self.trim = (self.trim + t.trim_ki * ez * dt).clamp(-0.5, 0.5);
         let az = t.vz_kp * g * ez + t.drag * vz_des;
-        let tilt = (st.pitch.cos() * st.roll.cos()).max(0.5);
+        let tilt = (st.pitch.det_cos() * st.roll.det_cos()).max(0.5);
         let thrust = (G + az) / tilt;
         out.axes.collective = ((thrust - G) / t.collective_accel + self.trim).clamp(-1.0, 1.0);
         // Heading: given, else the direction of travel, else held.
@@ -1113,7 +1114,7 @@ impl Pilot {
                 y
             }
             None if v_des.length() > 4.0 => {
-                let y = v_des.y.atan2(v_des.x);
+                let y = v_des.y.det_atan2(v_des.x);
                 self.hold_yaw = Some(y);
                 y
             }
@@ -1202,12 +1203,12 @@ impl Pilot {
                 let lead = tg.pos + tg.vel.scale(range / 400.0);
                 let los = (lead - st.pos).normalize_or_zero();
                 let nose = Vec3::new(
-                    st.yaw.cos() * st.pitch.cos(),
-                    st.yaw.sin() * st.pitch.cos(),
-                    st.pitch.sin(),
+                    st.yaw.det_cos() * st.pitch.det_cos(),
+                    st.yaw.det_sin() * st.pitch.det_cos(),
+                    st.pitch.det_sin(),
                 );
                 out.aligned =
-                    range < t.gun_range * 0.8 && nose.dot(los) > self.hands.cone_rad.cos();
+                    range < t.gun_range * 0.8 && nose.dot(los) > self.hands.cone_rad.det_cos();
                 v_want = t.v_cruise * 1.1;
                 (lead, lead.z, PilotPhase::Pursuit)
             }
@@ -1242,7 +1243,7 @@ impl Pilot {
         // Vertical: flight path to the aim height.
         let dh = flat(aim - st.pos).length().max(250.0);
         let mut gamma_des = ((z_aim - st.pos.z) / dh)
-            .atan()
+            .det_atan()
             .clamp(-t.max_dive, t.max_climb);
         let mut throttle = (0.6 + 0.05 * (v_want - speed)).clamp(-1.0, 1.0);
         // Floor guard: what the floor will be ahead against where the aircraft will be (shorter and lower on an
@@ -1268,7 +1269,7 @@ impl Pilot {
         let g = self.hands.gain;
         out.axes.roll = (t.roll_kp * g * (bank_des - st.roll) / t.roll_rate).clamp(-1.0, 1.0);
         // Hold the nose up in a bank (the lift turns the aircraft).
-        let bank_pull = 0.6 * (1.0 / st.roll.cos().abs().max(0.4) - 1.0);
+        let bank_pull = 0.6 * (1.0 / st.roll.det_cos().abs().max(0.4) - 1.0);
         out.axes.pitch =
             (t.pitch_kp * g * (gamma_des - st.pitch) / t.pitch_rate + bank_pull).clamp(-1.0, 1.0);
         out.axes.yaw_rate = (-0.4 * eta).clamp(-0.4, 0.4);
@@ -1350,11 +1351,11 @@ impl Pilot {
                 let range = st.pos.distance(tg.pos);
                 let los = (tg.pos - st.pos).normalize_or_zero();
                 let nose = Vec3::new(
-                    st.yaw.cos() * st.pitch.cos(),
-                    st.yaw.sin() * st.pitch.cos(),
-                    st.pitch.sin(),
+                    st.yaw.det_cos() * st.pitch.det_cos(),
+                    st.yaw.det_sin() * st.pitch.det_cos(),
+                    st.pitch.det_sin(),
                 );
-                out.aligned = range < t.gun_range && nose.dot(los) > self.hands.cone_rad.cos();
+                out.aligned = range < t.gun_range && nose.dot(los) > self.hands.cone_rad.det_cos();
                 // Runs alternate: a low level bomb run (bomb height over the target, the bomb at its throw
                 // distance), then a strafing dive (guns, pull out at `pullout_m`).
                 let bomb_run = self.stats.attack_runs % 2 == 1;
