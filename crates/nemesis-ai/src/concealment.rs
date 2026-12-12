@@ -15,6 +15,7 @@
 //! per axis. Nemesis follows the user's design (bots see grass as the human does) and takes DICE's renderer rules
 //! for where that grass is drawn; opaque foliage volumes follow DICE's vision ray (they block sight).
 
+use nemesis_proto::fmath::DetMath;
 use std::collections::BTreeMap;
 
 use nemesis_proto::Vec3;
@@ -389,7 +390,7 @@ pub fn concealment(
         out.total = 1.0;
         return out;
     }
-    out.foliage = 1.0 - (-depth).exp();
+    out.foliage = 1.0 - (-depth).det_exp();
     let dist = Vec3::new(line.eye.x - line.feet.x, line.eye.y - line.feet.y, 0.0).length();
     let dens = view.density_factor();
     if let Some(c) = grid.cover_at(line.feet.x, line.feet.y) {
@@ -421,7 +422,7 @@ pub fn concealment(
             }
         }
     }
-    out.along_line = 1.0 - (-line_k.max(0.0) * acc).exp();
+    out.along_line = 1.0 - (-line_k.max(0.0) * acc).det_exp();
     out.total = 1.0 - (1.0 - out.at_target) * (1.0 - out.along_line) * (1.0 - out.foliage);
     out
 }

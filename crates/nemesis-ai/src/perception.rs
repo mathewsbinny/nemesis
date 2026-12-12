@@ -7,6 +7,7 @@
 //! target stays tracked through brief breaks and is lost after [`DetectionConfig::lose_s`] unseen; its contact keeps
 //! the last-known position (suppressive fire, investigation).
 
+use nemesis_proto::fmath::DetMath;
 use std::collections::BTreeMap;
 
 use nemesis_core::WorldView;
@@ -177,9 +178,9 @@ impl DetectionConfig {
     pub fn open_time_s(&self, sensor: &SensorConfig, dist: f32, cos_off: f32) -> f32 {
         let r = (dist / sensor.vision_range.max(1.0)).clamp(0.0, 1.0);
         let dist_mult = 1.0 + self.far_time_mult.max(0.0) * r * r;
-        let off = cos_off.clamp(-1.0, 1.0).acos();
+        let off = cos_off.clamp(-1.0, 1.0).det_acos();
         let cone = self.central_cone_deg.to_radians();
-        let edge = sensor.vision_cos_half_fov.clamp(-1.0, 1.0).acos();
+        let edge = sensor.vision_cos_half_fov.clamp(-1.0, 1.0).det_acos();
         let angle_mult = if off <= cone || edge <= cone {
             1.0
         } else {
@@ -425,7 +426,7 @@ impl BeliefState {
             ),
         };
         let view_yaw = seat_eye.and_then(|s| s.yaw_rad).unwrap_or(self_tf.yaw_rad);
-        let forward = Vec3::new(view_yaw.cos(), view_yaw.sin(), 0.0);
+        let forward = Vec3::new(view_yaw.det_cos(), view_yaw.det_sin(), 0.0);
 
         // 2. Visual sweep: range + FOV + LOS, then the detection meter.
         let drain = dt / det.lose_s.max(1e-3);
@@ -852,6 +853,6 @@ mod tests {
         // At the FOV edge: 3x.
         assert!((d.open_time_s(&s, 0.0, s.vision_cos_half_fov) - 0.3).abs() < 1e-4);
         // Inside the 15 deg cone: no penalty.
-        assert!((d.open_time_s(&s, 0.0, 10f32.to_radians().cos()) - 0.1).abs() < 1e-6);
+        assert!((d.open_time_s(&s, 0.0, 10f32.to_radians().det_cos()) - 0.1).abs() < 1e-6);
     }
 }

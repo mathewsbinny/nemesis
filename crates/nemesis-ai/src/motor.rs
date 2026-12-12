@@ -2,6 +2,7 @@
 //! weapon/reload/burst/suppression tracking with strict anti-aimbot human-fairness caps.
 
 use nemesis_core::{DeterministicRng, RngDomain};
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{EntityId, Tick, Vec3, WorldSeed};
 
 // ---------------------------------------------------------------------------
@@ -281,9 +282,9 @@ impl Aimer {
     /// what passes through its view cone, so it is never omniscient.
     pub fn sweep(&mut self, rate_rad_per_sec: f32, dt_seconds: f32) -> Vec3 {
         self.tracked_target = None;
-        let yaw =
-            self.current_aim.y.atan2(self.current_aim.x) + rate_rad_per_sec * dt_seconds.max(0.0);
-        self.current_aim = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+        let yaw = self.current_aim.y.det_atan2(self.current_aim.x)
+            + rate_rad_per_sec * dt_seconds.max(0.0);
+        self.current_aim = Vec3::new(yaw.det_cos(), yaw.det_sin(), 0.0);
         self.current_aim
     }
 
@@ -322,8 +323,8 @@ impl Aimer {
         let (conc, spread_per, settle_per) = self.concealment;
         let spread = eff.aim_spread_rad * (1.0 + suppression * 2.0) * (1.0 + spread_per * conc);
         let yaw_jitter = rng.range_f32(-spread, spread);
-        let cos_j = yaw_jitter.cos();
-        let sin_j = yaw_jitter.sin();
+        let cos_j = yaw_jitter.det_cos();
+        let sin_j = yaw_jitter.det_sin();
         let jittered = Vec3::new(
             slewed.x * cos_j - slewed.y * sin_j,
             slewed.x * sin_j + slewed.y * cos_j,
@@ -344,8 +345,8 @@ impl Aimer {
         if target.length_sq() < 1e-6 {
             return self.current_aim;
         }
-        let cur_yaw = self.current_aim.y.atan2(self.current_aim.x);
-        let tgt_yaw = target.y.atan2(target.x);
+        let cur_yaw = self.current_aim.y.det_atan2(self.current_aim.x);
+        let tgt_yaw = target.y.det_atan2(target.x);
         let mut diff = tgt_yaw - cur_yaw;
         while diff > core::f32::consts::PI {
             diff -= core::f32::consts::TAU;
@@ -360,7 +361,8 @@ impl Aimer {
             .clamp(1.0, HUMAN_MAX_TURN_RATE_RAD_PER_SEC);
         let max_step = max_rate * dt_seconds.max(1e-4);
         let new_yaw = cur_yaw + diff.clamp(-max_step, max_step);
-        self.current_aim = Vec3::new(new_yaw.cos(), new_yaw.sin(), target.z).normalize_or_zero();
+        self.current_aim =
+            Vec3::new(new_yaw.det_cos(), new_yaw.det_sin(), target.z).normalize_or_zero();
         self.current_aim
     }
 }
@@ -577,7 +579,7 @@ mod tests {
                     &mut rng,
                 );
                 if t > 30 {
-                    max_off = max_off.max(dir.y.atan2(dir.x).abs());
+                    max_off = max_off.max(dir.y.det_atan2(dir.x).abs());
                 }
                 if ready && first.is_none() {
                     first = Some(t);
@@ -907,7 +909,7 @@ mod tests {
         for _ in 0..30 {
             d = a.sweep(0.5, 1.0 / 30.0);
         }
-        assert!((d.y.atan2(d.x) - 0.5).abs() < 1e-3, "{d:?}");
+        assert!((d.y.det_atan2(d.x) - 0.5).abs() < 1e-3, "{d:?}");
         assert!(d.z.abs() < 1e-6);
     }
 }

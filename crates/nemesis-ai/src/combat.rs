@@ -1,5 +1,6 @@
 //! Tactical combat reasoning, spatial cover sampling, and `TacticalAgentManager`.
 
+use nemesis_proto::fmath::DetMath;
 use std::collections::BTreeMap;
 
 use nemesis_core::{AgentController, AgentRecord, DeterministicRng, SpatialProxy, WorldView};
@@ -2487,8 +2488,8 @@ impl AgentController for TacticalAgentManager {
                 .transforms
                 .get(agent.entity_id)
                 .map_or(0.0, |t| t.yaw_rad);
-            let fwd = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
-            let right = Vec3::new(yaw.sin(), -yaw.cos(), 0.0);
+            let fwd = Vec3::new(yaw.det_cos(), yaw.det_sin(), 0.0);
+            let right = Vec3::new(yaw.det_sin(), -yaw.det_cos(), 0.0);
             let move_d = intents.locomotion.move_dir;
             if move_d.length_sq() > 1e-6 && intents.locomotion.desired_speed > 0.1 {
                 intents.vehicle_controls.throttle = move_d.dot(fwd).clamp(-1.0, 1.0);

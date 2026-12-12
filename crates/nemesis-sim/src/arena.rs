@@ -1,5 +1,6 @@
 //! Headless synthetic arena implementing the exact `nemesis-proto` host contract.
 
+use nemesis_proto::fmath::DetMath;
 use std::collections::BTreeMap;
 
 use nemesis_proto::{
@@ -256,7 +257,7 @@ impl SimArena {
 
             let aim = cmd.aim_dir.normalize_or_zero();
             if aim.length_sq() > 1e-6 {
-                ent.transform.yaw_rad = aim.y.atan2(aim.x);
+                ent.transform.yaw_rad = aim.y.det_atan2(aim.x);
             }
 
             if (cmd.actions.0 & ActionFlags::FIRE_PRIMARY.0) != 0 && ent.fire_cooldown_ticks == 0 {
@@ -265,8 +266,8 @@ impl SimArena {
                     aim
                 } else {
                     Vec3::new(
-                        ent.transform.yaw_rad.cos(),
-                        ent.transform.yaw_rad.sin(),
+                        ent.transform.yaw_rad.det_cos(),
+                        ent.transform.yaw_rad.det_sin(),
                         0.0,
                     )
                 };

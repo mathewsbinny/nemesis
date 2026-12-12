@@ -27,6 +27,7 @@ use nemesis_nav::{
     CostOverlay, LegMode, LegTransition, NavAgentProfile, NavLeg, NavPlan, NavPlanRequest,
     NavStart, NavWorld, PlanError, SeatRole, WaypointAction,
 };
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{AgentId, EntityId, FactionId, SeatCommand, Tick, Vec3, VehicleControlAxes};
 
 use crate::channels::AgentIntents;
@@ -901,8 +902,8 @@ impl LegExecutor {
 /// Throttle / steer / pitch / roll / yaw / collective from a desired direction in the vehicle's frame
 /// (the same mapping `TacticalAgentManager` uses for vehicle-domain agents).
 pub fn vehicle_axes(axes: &mut VehicleControlAxes, dir: Vec3, yaw: f32, mode: LegMode) {
-    let fwd = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
-    let right = Vec3::new(yaw.sin(), -yaw.cos(), 0.0);
+    let fwd = Vec3::new(yaw.det_cos(), yaw.det_sin(), 0.0);
+    let right = Vec3::new(yaw.det_sin(), -yaw.det_cos(), 0.0);
     if dir.length_sq() <= 1e-6 {
         axes.brake = 1.0;
         return;

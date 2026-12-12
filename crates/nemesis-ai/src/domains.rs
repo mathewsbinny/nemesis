@@ -6,6 +6,7 @@
 //! - Kit / support role behaviors (Medic heal/revive, Engineer vehicle repair, Support resupply)
 
 use nemesis_core::WorldView;
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{
     EntityId, EntityStateFlags, FactionId, HighLevelIntent, LocomotionDomain, SeatCommand, Vec3,
 };
@@ -66,8 +67,8 @@ pub fn drive_fixed_wing(
     };
 
     let to_goal = (goal - state.pos).normalize_or_zero();
-    let fwd = Vec3::new(state.yaw.cos(), state.yaw.sin(), 0.0);
-    let right = Vec3::new(state.yaw.sin(), -state.yaw.cos(), 0.0);
+    let fwd = Vec3::new(state.yaw.det_cos(), state.yaw.det_sin(), 0.0);
+    let right = Vec3::new(state.yaw.det_sin(), -state.yaw.det_cos(), 0.0);
 
     let lateral = to_goal.dot(right);
     let forward_align = to_goal.dot(fwd);
@@ -120,8 +121,8 @@ pub fn drive_rotary_wing(
     let goal = Vec3::new(target_pos.x, target_pos.y, desired_z);
     let to_goal = (goal - my_pos).normalize_or_zero();
 
-    let fwd = Vec3::new(my_yaw.cos(), my_yaw.sin(), 0.0);
-    let right = Vec3::new(my_yaw.sin(), -my_yaw.cos(), 0.0);
+    let fwd = Vec3::new(my_yaw.det_cos(), my_yaw.det_sin(), 0.0);
+    let right = Vec3::new(my_yaw.det_sin(), -my_yaw.det_cos(), 0.0);
 
     intents.vehicle_controls.collective = (alt_err * 0.15).clamp(-1.0, 1.0);
     intents.vehicle_controls.throttle = 0.75;
@@ -169,8 +170,8 @@ pub fn drive_naval_craft(
     }
 
     let dir = flat_delta.scale(1.0 / dist.max(1e-4));
-    let fwd = Vec3::new(my_yaw.cos(), my_yaw.sin(), 0.0);
-    let right = Vec3::new(my_yaw.sin(), -my_yaw.cos(), 0.0);
+    let fwd = Vec3::new(my_yaw.det_cos(), my_yaw.det_sin(), 0.0);
+    let right = Vec3::new(my_yaw.det_sin(), -my_yaw.det_cos(), 0.0);
 
     intents.vehicle_controls.throttle = dir.dot(fwd).clamp(0.2, 1.0);
     intents.vehicle_controls.steer = dir.dot(right).clamp(-1.0, 1.0);

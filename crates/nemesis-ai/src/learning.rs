@@ -2,6 +2,7 @@
 //! online squad tactic adaptation (`TacticalBandit`), and commander-level `OpponentModel`.
 
 use core::fmt;
+use nemesis_proto::fmath::DetMath;
 use std::collections::BTreeMap;
 
 use nemesis_proto::{Aabb, Vec3, ZoneId};
@@ -446,7 +447,7 @@ impl TacticalBandit {
 
     /// Selects the highest-scoring play using deterministic UCB1 exploration + EMA exploitation.
     pub fn select_play(&self) -> TacticalPlay {
-        let ln_total = ((self.total_attempts as f32) + 1.0).ln().max(0.0);
+        let ln_total = ((self.total_attempts as f32) + 1.0).det_ln().max(0.0);
         let mut best: Option<(TacticalPlay, f32)> = None;
         for (&play, stats) in &self.arms {
             let bonus = self.exploration * (ln_total / ((stats.attempts as f32) + 1.0)).sqrt();

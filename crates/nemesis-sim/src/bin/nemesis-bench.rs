@@ -1,6 +1,7 @@
 //! Headless scale benchmark CLI measuring p50 / p95 / p99 tick latency at 100, 500, and 1,000
 //! agents across single-threaded and 4-thread deterministic parallel execution.
 
+use nemesis_proto::fmath::DetMath;
 use std::time::Instant;
 
 use nemesis_core::{
@@ -28,7 +29,7 @@ impl SyncAgentController for BenchController {
             .get(agent.entity_id)
             .map_or(Vec3::ZERO, |t| t.position);
         let angle = rng.range_f32(0.0, core::f32::consts::TAU);
-        let dir = Vec3::new(angle.cos(), angle.sin(), 0.0);
+        let dir = Vec3::new(angle.det_cos(), angle.det_sin(), 0.0);
         let clear = world
             .spatial
             .has_line_of_sight(my_pos, my_pos + dir.scale(20.0));

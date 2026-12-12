@@ -19,6 +19,7 @@
 //! [`TacticalOverlay`] composes all of these into a `nemesis_nav::CostOverlay`. Everything is deterministic:
 //! `BTreeMap`s, integer cells, no clocks.
 
+use nemesis_proto::fmath::DetMath;
 use std::collections::BTreeMap;
 
 use nemesis_nav::{CostOverlay, LegMode, NavLane};
@@ -218,7 +219,7 @@ impl CrowdingMap {
 
     fn decayed(&self, v: f32, at: Tick, now: Tick) -> f32 {
         let age = now.0.saturating_sub(at.0) as f32;
-        v * 0.5f32.powf(age / self.half_life_ticks as f32)
+        v * 0.5f32.det_powf(age / self.half_life_ticks as f32)
     }
 
     /// Stamps a route of `owner` (its points, densified to the cell size) with `weight`.
@@ -239,7 +240,7 @@ impl CrowdingMap {
         for c in cells {
             let e = map.entry(c).or_insert((0.0, now));
             let age = now.0.saturating_sub(e.1.0) as f32;
-            e.0 = e.0 * 0.5f32.powf(age / hl as f32) + weight;
+            e.0 = e.0 * 0.5f32.det_powf(age / hl as f32) + weight;
             e.1 = now;
         }
     }
@@ -264,7 +265,7 @@ impl CrowdingMap {
         let hl = self.half_life_ticks as f32;
         for map in self.stamps.values_mut() {
             map.retain(|_, (v, at)| {
-                *v * 0.5f32.powf(now.0.saturating_sub(at.0) as f32 / hl) >= min
+                *v * 0.5f32.det_powf(now.0.saturating_sub(at.0) as f32 / hl) >= min
             });
         }
         self.stamps.retain(|_, m| !m.is_empty());

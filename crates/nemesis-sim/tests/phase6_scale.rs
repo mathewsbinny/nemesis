@@ -5,6 +5,7 @@ use nemesis_core::{
     AgentRecord, DeterministicRng, NemesisRuntime, RuntimeConfig, SyncAgentController, WorkBudget,
     WorldView,
 };
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{
     Aabb, ActionFlags, AgentCommand, FactionId, HostCapabilities, LocomotionDomain, Tick, Vec3,
     WorldSeed,
@@ -27,7 +28,7 @@ impl SyncAgentController for ParallelPatrolController {
             .get(agent.entity_id)
             .map_or(Vec3::ZERO, |t| t.position);
         let angle = rng.range_f32(0.0, core::f32::consts::TAU);
-        let dir = Vec3::new(angle.cos(), angle.sin(), 0.0);
+        let dir = Vec3::new(angle.det_cos(), angle.det_sin(), 0.0);
         let clear = world
             .spatial
             .has_line_of_sight(my_pos, my_pos + dir.scale(15.0));
