@@ -405,7 +405,7 @@ fn positional_noise(
     let r = ((h >> 16) & 0xFFFF) as f32 / 65_535.0;
     // never exact: at least a third of the bound
     let m = (dist * frac.max(0.0)).min(max_m.max(0.0)) * (0.35 + 0.65 * r);
-    Vec3::new(a.cos() * m, a.sin() * m, 0.0)
+    Vec3::new(a.det_cos() * m, a.det_sin() * m, 0.0)
 }
 
 /// One observer's detection state of one target.
