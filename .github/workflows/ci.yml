@@ -18,6 +18,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  docs:
+    # The documentation standard (CONTRIBUTING.md, "Documentation"). docs-check is a dependency-free crate in
+    # battlefield-opfor; bump DOCS_CHECK_REV to take a newer checker.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: never
+      DOCS_CHECK_REV: c59c4916e50450d5bbb3f2e4852942717fe30b31
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          cargo --version
+
+      - name: Install docs-check (battlefield-opfor, pinned commit)
+        run: cargo install --locked --git https://github.com/mathewsbinny/battlefield-opfor --rev "$DOCS_CHECK_REV" docs-check
+
+      - name: docs-check (links, hygiene, the documentation standard)
+        run: docs-check --hygiene --deny-warnings docs README.md CONTRIBUTING.md CHANGELOG.md ROADMAP.md
+
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 30
