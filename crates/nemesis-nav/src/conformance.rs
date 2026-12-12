@@ -35,7 +35,7 @@
 //! - `NW-PLAN-2` a foot-only profile gets foot legs only; legs only use modes of the request's profile.
 //! - `NW-PLAN-3` a multimodal backend's plan ids are unique while held (the same request asked twice included; the
 //!   second plan may supersede the entity's first), and it holds a plan until it is released: `check_plan` holds
-//!   right after planning, `refine_leg` of leg 0 answers refined, and after `release_plan` `check_plan` reports
+//!   right after planning (every held plan checked before any is released: a rider's plan may lean on a driver's), `refine_leg` of leg 0 answers refined, and after `release_plan` `check_plan` reports
 //!   `UnknownPlan` and `refine_leg` answers `None`.
 //! - `NW-PLAN-4` a multimodal backend reports `UnknownPlan` for a plan it never made.
 //! - `NW-PLAN-5` plans are deterministic: the same requests in the same order on a fresh world answer the same plans
@@ -527,10 +527,19 @@ fn plans<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
         }
     }
     if multimodal {
-        for &(id, entity) in &held {
+        // Every held plan is checked before any is released: a ride may lean on another agent's plan (a rider
+        // holds while the driver's plan holds the driver's seat), so releasing one plan may rightly end another.
+        let checked: Vec<_> = held
+            .iter()
+            .map(|&(id, entity)| {
+                (
+                    w.check_plan(id, entity, site.now),
+                    w.refine_leg(id, 0, None).map(|l| l.refined),
+                )
+            })
+            .collect();
+        for (&(id, entity), (before, refined)) in held.iter().zip(checked) {
             let now = site.now;
-            let before = w.check_plan(id, entity, now);
-            let refined = w.refine_leg(id, 0, None).map(|l| l.refined);
             w.release_plan(id, entity);
             let after = w.check_plan(id, entity, now);
             let refine_after = w.refine_leg(id, 0, None);
