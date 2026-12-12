@@ -1,0 +1,4 @@
+# nemesis state-hash ratchet: phase14_gun (tests/ratchet/mod.rs; round BOT-CONTRACT1)
+# One-way: a change fails until re-recorded with NEMESIS_BLESS_REASON="<why>".
+# change: BOT-CONTRACT1: first record (nemesis origin/main f6e7a4b)
+windows Outcome { seated_at: Some(81), shots_seated: 26, left_at: None, final_pos: [-24, 0] }
