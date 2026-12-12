@@ -22,7 +22,7 @@ Thank you for your interest in **Nemesis**. Nemesis is designed as long-term fou
 ## 2. Design & Architectural Changes
 
 Before implementing a major subsystem, protocol change, or new crate:
-1. Review [ARCHITECTURE.md](ARCHITECTURE.md) and [DESIGN_PRINCIPLES.md](DESIGN_PRINCIPLES.md).
+1. Review [the architecture](docs/explanation/architecture.md) and [the design principles](docs/explanation/design-principles.md).
 2. For non-trivial design decisions, write a short Architecture Decision Record (ADR) under `docs/adr/` documenting:
    - Context & problem statement
    - Considered options and trade-offs

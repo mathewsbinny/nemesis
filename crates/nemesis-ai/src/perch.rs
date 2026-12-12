@@ -1,4 +1,4 @@
-//! Perch use (round CW12; causeway docs/03-techniques.md 3.10.1): a sniper, machine-gunner or anti-tank bot
+//! Perch use (round CW12; causeway docs/explanation/techniques.md 3.10.1): a sniper, machine-gunner or anti-tank bot
 //! queries the navigation world's perches near the front, reserves one (one bot per perch), routes there,
 //! holds it, and relocates when it is compromised (hit while holding), occupied by someone else, destroyed
 //! under it, after a few hits dealt from it, or after holding it for a long time. The navigation world's

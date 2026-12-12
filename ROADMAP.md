@@ -196,7 +196,7 @@
 - [ ] Add unit & headless tests verifying turn-swing error, tracking lag, and all anti-aimbot floors at max skill + max form.
 
 ### 11.6 Host-Adapter Virtual Player Readiness (`nemesis-proto` / Downstream Host Guides)
-- [ ] Document and validate the **Virtual Player (`is_ai = false`)** integration contract in [INTEGRATION.md](INTEGRATION.md) (persistent match-lifetime player slots, native respawn/kit/vehicle/objective ownership, and cross-match persistent roster + `TacticalMemory` lifecycle).
+- [ ] Document and validate the **Virtual Player (`is_ai = false`)** integration contract in [the protocol reference](docs/reference/protocol.md) (persistent match-lifetime player slots, native respawn/kit/vehicle/objective ownership, and cross-match persistent roster + `TacticalMemory` lifecycle).
 - [ ] Verify clean `AgentCommand` coverage for native multiplayer player actions (infantry movement, 6-DOF vehicle/aircraft/boat axes, seat mount/dismount, melee breach, parachute, kit gadgets, objective interact) with zero reliance on engine-native campaign AI.
 
 **Exit Criteria**: All 11.1–11.6 unit and headless `nemesis-sim` regression tests pass on `x86_64` and `i686` with zero clippy warnings.

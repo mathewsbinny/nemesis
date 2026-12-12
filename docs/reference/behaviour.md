@@ -1,11 +1,11 @@
 # Bot Behaviour Specification
 
 This document says how Nemesis bots must behave: the rules every behaviour obeys, what each layer does today, and
-what each layer is planned to do. [AI_ARCHITECTURE.md](AI_ARCHITECTURE.md) describes how the code is organised;
-[INTEGRATION.md](INTEGRATION.md) describes what a host sends and receives. This document is the behaviour contract
+what each layer is planned to do. [AI layers](../explanation/ai-layers.md) describes how the code is organised;
+[the protocol](protocol.md) describes what a host sends and receives. This document is the behaviour contract
 that sits between them.
 
-Nemesis is engine- and game-independent ([DESIGN_PRINCIPLES.md](DESIGN_PRINCIPLES.md)), so everything here is
+Nemesis is engine- and game-independent ([design principles](../explanation/design-principles.md)), so everything here is
 written in terms of observations, events and commands. A host decides what those map to in its game. The
 battlefield-opfor host's game-specific rules (eras, modes, user rulings) are in its own document,
 `docs/engine/bots.md`.
