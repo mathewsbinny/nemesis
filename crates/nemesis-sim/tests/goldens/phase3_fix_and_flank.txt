@@ -2,4 +2,5 @@
 # One-way: a change fails until re-recorded with NEMESIS_BLESS_REASON="<why>".
 # change: BOT-CONTRACT1: first record (nemesis origin/main f6e7a4b)
 # change: BOT-17-18 behaviour (continuous awareness, hearing / callout caps, fire only at full-awareness sight) after the merge of origin/main BOT-CONTRACT1 ratchet
-windows 5f7e7d0812c23b9a
+# change: FIX-T6-BOTS: merge bot-44 (cover claimed only when it wins; incoming fire suppresses)
+windows e5499c4865f183bd
