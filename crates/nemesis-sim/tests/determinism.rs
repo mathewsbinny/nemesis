@@ -5,6 +5,7 @@ use nemesis_core::{
     AgentController, AgentRecord, DeterministicRng, NemesisRuntime, RuntimeConfig, WorkBudget,
     WorldView,
 };
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{
     Aabb, ActionFlags, AgentCommand, FactionId, HostCapabilities, LocomotionDomain, ObstacleDelta,
     ObstacleId, ReplayFile, Tick, Vec3, WorldSeed,
@@ -82,7 +83,7 @@ impl AgentController for WanderAndSightController {
         }
 
         let angle = rng.range_f32(0.0, core::f32::consts::TAU);
-        let move_dir = Vec3::new(angle.cos(), angle.sin(), 0.0);
+        let move_dir = Vec3::new(angle.det_cos(), angle.det_sin(), 0.0);
 
         AgentCommand {
             move_dir,
