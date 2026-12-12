@@ -1,0 +1,7 @@
+# The toolchain nemesis is built and tested with: battlefield-opfor links nemesis into its 32-bit opfor_bots.dll with
+# 1.100.0 (its rust-toolchain.toml), so CI uses the same compiler and clippy (round CI-32BIT1). The CI i686 job adds
+# the i686-pc-windows-msvc target.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

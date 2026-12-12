@@ -14,9 +14,10 @@ pub struct ProtocolVersion {
 ///
 /// History: 0.1 initial contract; 0.2 adds `WorldEvent::Nav` (recorded navigation-world events, round CW12); 0.3
 /// adds the entity flags `SPRINTING`, `FIRING` and `SPOTTED` (concealment cues, round BOT-17; older readers ignore
-/// unknown flag bits).
+/// unknown flag bits); 0.4 adds the action flags `FIRE_COUNTERMEASURE`, `GEAR_UP` and `MELEE` (bits 16-18, rounds
+/// BOT-15 / BOT-44; a 0.3 host never sees them unless it asks for them and maps unknown action bits to no input).
 /// Readers accept any minor of their major; a 0.1 reader rejects a 0.2 stream only if it carries a `Nav` event.
-pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 0, minor: 3 };
+pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 0, minor: 4 };
 
 /// Locomotion domain of an entity (supports combined arms without hardcoding unit types).
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Default, Debug)]

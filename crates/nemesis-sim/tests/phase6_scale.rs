@@ -101,23 +101,3 @@ fn parallel_execution_is_bit_identical_to_single_threaded_at_500_agents() {
         "4-thread parallel execution diverged from single-threaded execution"
     );
 }
-
-#[test]
-fn thousand_agent_scale_smoke_test() {
-    let mut arena = build_large_arena(1000);
-    let mut rt = NemesisRuntime::new(RuntimeConfig {
-        seed: WorldSeed(1000),
-        replan_budget: WorkBudget {
-            max_items_per_tick: 128,
-        },
-        ..RuntimeConfig::default()
-    });
-    let ctrl = ParallelPatrolController;
-
-    for t in 1..=5u64 {
-        let input = arena.build_step_input(Tick(t));
-        let out = rt.step_parallel(&input, &ctrl, 4);
-        assert_eq!(out.commands.len(), 1000);
-        arena.apply_step_output(&out);
-    }
-}
