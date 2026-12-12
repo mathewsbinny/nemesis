@@ -2,4 +2,5 @@
 # One-way: a change fails until re-recorded with NEMESIS_BLESS_REASON="<why>".
 # change: BOT-CONTRACT1: first record (nemesis origin/main f6e7a4b)
 # change: BOT-17-18 / BOT-20-22 behaviour (awareness, human-like aim) and FIX-T5-BOTS: an un-aimed tick keeps the current aim
-windows a3f85ad6fd0ce23c
+# change: FIX-T6-BOTS: merge bot-17-18 (bot-44 cover claimed only when it wins; incoming fire suppresses)
+windows 2e025c7d53a4a0ca

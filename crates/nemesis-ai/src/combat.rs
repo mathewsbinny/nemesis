@@ -340,6 +340,10 @@ pub struct TacticalAgentManager {
     /// Own agents' stance, last shot and sprint, as perception reads them this tick (swapped in `begin_tick`).
     cues: BTreeMap<EntityId, TargetCue>,
     next_cues: BTreeMap<EntityId, TargetCue>,
+    /// Shots own agents fired at each entity last tick (swapped in `begin_tick`; FIX-T6-BOTS): being shot at
+    /// suppresses, as a near miss does (the crack of the rounds going past), hit or not.
+    incoming_fire: BTreeMap<EntityId, u32>,
+    next_incoming_fire: BTreeMap<EntityId, u32>,
     /// Targets each team spotted, and when (swapped in `begin_tick`).
     team_spots: BTreeMap<FactionId, BTreeMap<EntityId, Tick>>,
     next_spots: BTreeMap<FactionId, BTreeMap<EntityId, Tick>>,
@@ -435,6 +439,8 @@ impl TacticalAgentManager {
             grass_view: GrassView::default(),
             cues: BTreeMap::new(),
             next_cues: BTreeMap::new(),
+            incoming_fire: BTreeMap::new(),
+            next_incoming_fire: BTreeMap::new(),
             team_spots: BTreeMap::new(),
             next_spots: BTreeMap::new(),
             comms: CommsState::default(),
@@ -913,6 +919,11 @@ impl TacticalAgentManager {
         } else {
             self.cover_bias.insert(agent_index, bias.clamp(-1.0, 1.0));
         }
+    }
+
+    /// An agent's suppression (`0..=1`; hits, nearby enemy shots and rounds fired at it).
+    pub fn suppression(&self, agent: AgentId) -> Option<f32> {
+        self.agents.get(&agent).map(|st| st.weapon.suppression)
     }
 
     /// An agent's cover state (round BOT-44).
@@ -1785,6 +1796,12 @@ fn task_follow_path(ctx: &mut TaskExecCtx<'_>) -> TaskStatus {
     }
 }
 
+/// Suppression per round fired at an agent (FIX-T6-BOTS): it decays 0.02 a tick, so with a round every 8 ticks
+/// (the weapon model's fire interval) sustained fire builds it up (0.4 after about five rounds) and one round does not.
+pub const INCOMING_FIRE_SUPPRESSION: f32 = 0.25;
+/// Rounds fired from farther than this (metres) do not suppress.
+pub const INCOMING_FIRE_MAX_M: f32 = 120.0;
+
 impl AgentController for TacticalAgentManager {
     /// The command layer (and with it the navigation world's events) runs even when no agent is active: events
     /// reported while every bot is dead or before the first spawn (a level's load) reach the nav world.
@@ -1794,6 +1811,7 @@ impl AgentController for TacticalAgentManager {
         for (e, c) in std::mem::take(&mut self.next_cues) {
             self.cues.insert(e, c);
         }
+        self.incoming_fire = std::mem::take(&mut self.next_incoming_fire);
         for (team, spots) in std::mem::take(&mut self.next_spots) {
             self.team_spots.entry(team).or_default().extend(spots);
         }
@@ -1974,6 +1992,14 @@ impl AgentController for TacticalAgentManager {
                 _ => {}
             }
         }
+        // Shot at last tick (FIX-T6-BOTS): every round fired at this agent suppresses like a nearby enemy shot. Before,
+        // a host that reports hits but no gunfire sounds (OPFOR) left suppression to hits alone, so a bot was "under
+        // fire" only for 1.5 s after a hit and almost never in cover (LIVE-TRAIN-6 MP_005: 20 s in cover under fire
+        // against 486 s in the open).
+        if let Some(&n) = self.incoming_fire.get(&agent.entity_id) {
+            st.weapon
+                .add_suppression(INCOMING_FIRE_SUPPRESSION * n.min(4) as f32);
+        }
         // Perch bookkeeping (NavWorld mode): hits dealt from the perch, and being hit while holding it.
         if self.nav_world.is_some() && st.perch.perch.is_some() {
             for ev in world.events {
@@ -2140,6 +2166,104 @@ impl AgentController for TacticalAgentManager {
         st.cover.ensure_seed(
             u64::from(agent.agent_id.index()).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x44,
         );
+
+        // The scores that do not depend on a cover spot, first: a spot is searched for and claimed only when taking
+        // cover would win the arbitration (FIX-T6-BOTS). Claimed first, a spot that lost to an order or the fight
+        // the same tick was left as superseded at once (LIVE-TRAIN-6 MP_005: 1,108 of 1,124 superseded leaves were
+        // on the claim tick, 75% of all claims).
+        let risk_mod = active_order.map_or(0.0, |o| o.acceptable_risk * 0.25);
+        let reload_bonus = if reloading_or_empty { 0.45 } else { 0.0 };
+        let readiness_cover_bonus = (readiness - 0.5) * 0.20;
+        let personal_cover_bias = self
+            .cover_bias
+            .get(&agent.agent_id.index())
+            .copied()
+            .unwrap_or(0.0);
+        let pressure_penalty = if pressure {
+            cover_tuning.pressure_penalty
+        } else {
+            0.0
+        };
+        // Without the hold bonus (added below once a spot is held).
+        let cover_score_base = 0.55
+            + (1.0 - health_ratio) * 0.75
+            + if recently_hit { 0.40 } else { 0.0 }
+            + st.weapon.suppression * 0.35
+            + reload_bonus
+            + readiness_cover_bonus
+            + mode_band.agent.cover_bias
+            + personal_cover_bias
+            - pressure_penalty
+            - risk_mod;
+
+        let engage_score = match primary {
+            Some(p) if p.currently_visible => 0.75 + 0.25 * p.threat_score.min(1.0),
+            _ => 0.0,
+        };
+
+        let order_compliance = 0.80 + 0.35 * readiness + mode_band.agent.compliance_bias;
+        let order_score = active_order.map_or(0.0, |o| {
+            order_compliance
+                * match o.mission {
+                    MissionType::FlankTarget { .. } => 0.90 * o.priority,
+                    MissionType::SuppressArea { .. } => 0.72 * o.priority,
+                    MissionType::AssaultObjective(_) | MissionType::MoveTo(_) => 0.60 * o.priority,
+                    MissionType::HoldPosition(_) => 0.50 * o.priority,
+                }
+        });
+
+        // A game squad's order pulls harder the farther the member is outside the order area (the leash).
+        let order_score = squad_order.map_or(order_score, |(pos, radius)| {
+            let radius = radius * mode_band.agent.leash_scale;
+            order_score * (leash_factor(my_pos.distance(pos), radius) / 0.6).min(1.8)
+        });
+
+        let investigate_score = match primary {
+            Some(p) if !p.currently_visible && p.confidence > 0.2 => {
+                (0.75 + 0.40 * readiness) * 0.55 * p.confidence * mode_band.agent.investigate_scale
+            }
+            _ => 0.0,
+        };
+
+        let objective_score = if st.objective.is_some() { 0.35 } else { 0.05 };
+        let candidates_with = |take_cover_score: f32| {
+            [
+                UtilityScore {
+                    intent: TacticalIntent::TakeCover,
+                    label: "TakeCover",
+                    score: take_cover_score,
+                },
+                UtilityScore {
+                    intent: TacticalIntent::EngageThreat,
+                    label: "EngageThreat",
+                    score: engage_score,
+                },
+                UtilityScore {
+                    intent: TacticalIntent::ExecuteOrder,
+                    label: "ExecuteOrder",
+                    score: order_score,
+                },
+                UtilityScore {
+                    intent: TacticalIntent::InvestigateContact,
+                    label: "InvestigateContact",
+                    score: investigate_score,
+                },
+                UtilityScore {
+                    intent: TacticalIntent::MoveToObjective,
+                    label: "MoveToObjective",
+                    score: objective_score,
+                },
+            ]
+        };
+        // Would cover win this tick if a spot were found (the claim tick has no hold bonus)? Asked of a copy, so the
+        // arbitration's own state (its hysteresis) moves only with the real choice below.
+        let cover_would_win = {
+            let mut probe = st.arbitrator;
+            probe
+                .select(&candidates_with(cover_score_base.max(0.0)))
+                .is_some_and(|c| c.intent == TacticalIntent::TakeCover)
+        };
+
         let cover_pos = if nav_cover {
             match (primary, self.nav_world.as_deref()) {
                 (Some(p), Some(nw)) => {
@@ -2153,7 +2277,11 @@ impl AgentController for TacticalAgentManager {
                             &cover_tuning,
                         );
                     }
-                    if need_cover_check && !st.cover.active() && st.cover.may_search(world.tick) {
+                    if need_cover_check
+                        && cover_would_win
+                        && !st.cover.active()
+                        && st.cover.may_search(world.tick)
+                    {
                         let me = agent.agent_id;
                         let reservations = &self.cover_reservations;
                         let taken = |q: Vec3| reservations.is_taken(me, q);
@@ -2233,14 +2361,6 @@ impl AgentController for TacticalAgentManager {
             None
         };
 
-        let risk_mod = active_order.map_or(0.0, |o| o.acceptable_risk * 0.25);
-        let reload_bonus = if reloading_or_empty { 0.45 } else { 0.0 };
-        let readiness_cover_bonus = (readiness - 0.5) * 0.20;
-        let personal_cover_bias = self
-            .cover_bias
-            .get(&agent.agent_id.index())
-            .copied()
-            .unwrap_or(0.0);
         // From the tick after the claim, running to the spot as well as at it (FIX-T5-BOTS: given only at the spot,
         // the run was given up whenever the fight scored a little higher; MP_005 had 3 arrivals in 15 minutes).
         let hold_bonus = if nav_cover {
@@ -2248,86 +2368,12 @@ impl AgentController for TacticalAgentManager {
         } else {
             0.0
         };
-        let pressure_penalty = if pressure {
-            cover_tuning.pressure_penalty
-        } else {
-            0.0
-        };
         let take_cover_score = if cover_pos.is_some() && need_cover_check {
-            (0.55
-                + (1.0 - health_ratio) * 0.75
-                + if recently_hit { 0.40 } else { 0.0 }
-                + st.weapon.suppression * 0.35
-                + reload_bonus
-                + readiness_cover_bonus
-                + mode_band.agent.cover_bias
-                + personal_cover_bias
-                + hold_bonus
-                - pressure_penalty
-                - risk_mod)
-                .max(0.0)
+            (cover_score_base + hold_bonus).max(0.0)
         } else {
             0.0
         };
-
-        let engage_score = match primary {
-            Some(p) if p.currently_visible => 0.75 + 0.25 * p.threat_score.min(1.0),
-            _ => 0.0,
-        };
-
-        let order_compliance = 0.80 + 0.35 * readiness + mode_band.agent.compliance_bias;
-        let order_score = active_order.map_or(0.0, |o| {
-            order_compliance
-                * match o.mission {
-                    MissionType::FlankTarget { .. } => 0.90 * o.priority,
-                    MissionType::SuppressArea { .. } => 0.72 * o.priority,
-                    MissionType::AssaultObjective(_) | MissionType::MoveTo(_) => 0.60 * o.priority,
-                    MissionType::HoldPosition(_) => 0.50 * o.priority,
-                }
-        });
-
-        // A game squad's order pulls harder the farther the member is outside the order area (the leash).
-        let order_score = squad_order.map_or(order_score, |(pos, radius)| {
-            let radius = radius * mode_band.agent.leash_scale;
-            order_score * (leash_factor(my_pos.distance(pos), radius) / 0.6).min(1.8)
-        });
-
-        let investigate_score = match primary {
-            Some(p) if !p.currently_visible && p.confidence > 0.2 => {
-                (0.75 + 0.40 * readiness) * 0.55 * p.confidence * mode_band.agent.investigate_scale
-            }
-            _ => 0.0,
-        };
-
-        let objective_score = if st.objective.is_some() { 0.35 } else { 0.05 };
-
-        let candidates = [
-            UtilityScore {
-                intent: TacticalIntent::TakeCover,
-                label: "TakeCover",
-                score: take_cover_score,
-            },
-            UtilityScore {
-                intent: TacticalIntent::EngageThreat,
-                label: "EngageThreat",
-                score: engage_score,
-            },
-            UtilityScore {
-                intent: TacticalIntent::ExecuteOrder,
-                label: "ExecuteOrder",
-                score: order_score,
-            },
-            UtilityScore {
-                intent: TacticalIntent::InvestigateContact,
-                label: "InvestigateContact",
-                score: investigate_score,
-            },
-            UtilityScore {
-                intent: TacticalIntent::MoveToObjective,
-                label: "MoveToObjective",
-                score: objective_score,
-            },
-        ];
+        let candidates = candidates_with(take_cover_score);
 
         let chosen = st.arbitrator.select(&candidates);
         let chosen_intent = chosen.map_or(TacticalIntent::MoveToObjective, |c| c.intent);
@@ -3409,6 +3455,14 @@ impl AgentController for TacticalAgentManager {
                 remaining_waypoints: st.follower.remaining_waypoints(),
                 stuck: st.follower.is_stuck(),
             });
+        }
+
+        // The rounds this agent fires at its threat suppress the threat next tick (FIX-T6-BOTS).
+        if intents.engagement.fire_primary
+            && let Some(p) = primary
+            && my_pos.distance(p.last_known_pos) <= INCOMING_FIRE_MAX_M
+        {
+            *self.next_incoming_fire.entry(p.entity_id).or_insert(0) += 1;
         }
 
         // This agent as others will see it next tick (round BOT-17).
