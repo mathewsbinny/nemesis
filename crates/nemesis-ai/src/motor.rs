@@ -2,6 +2,7 @@
 //! weapon/reload/burst/suppression tracking with strict anti-aimbot human-fairness caps.
 
 use nemesis_core::{DeterministicRng, RngDomain};
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{EntityId, Tick, Vec3, WorldSeed};
 
 // ---------------------------------------------------------------------------
@@ -394,12 +395,12 @@ pub struct AimStats {
 
 fn yaw_pitch(d: Vec3) -> (f32, f32) {
     let flat = (d.x * d.x + d.y * d.y).sqrt();
-    (d.y.atan2(d.x), d.z.atan2(flat))
+    (d.y.det_atan2(d.x), d.z.det_atan2(flat))
 }
 
 fn from_yaw_pitch(yaw: f32, pitch: f32) -> Vec3 {
-    let c = pitch.cos();
-    Vec3::new(yaw.cos() * c, yaw.sin() * c, pitch.sin())
+    let c = pitch.det_cos();
+    Vec3::new(yaw.det_cos() * c, yaw.det_sin() * c, pitch.det_sin())
 }
 
 fn wrap_pi(mut a: f32) -> f32 {
@@ -419,7 +420,7 @@ pub fn angle_between(a: Vec3, b: Vec3) -> f32 {
     if a.length_sq() < 1e-9 || b.length_sq() < 1e-9 {
         return 0.0;
     }
-    a.dot(b).clamp(-1.0, 1.0).acos()
+    a.dot(b).clamp(-1.0, 1.0).det_acos()
 }
 
 /// About normal, mean 0, deviation 1 (three uniform draws).
@@ -515,9 +516,9 @@ impl Aimer {
     /// what passes through its view cone, so it is never omniscient.
     pub fn sweep(&mut self, rate_rad_per_sec: f32, dt_seconds: f32) -> Vec3 {
         self.acq = None;
-        let yaw =
-            self.current_aim.y.atan2(self.current_aim.x) + rate_rad_per_sec * dt_seconds.max(0.0);
-        self.current_aim = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+        let yaw = self.current_aim.y.det_atan2(self.current_aim.x)
+            + rate_rad_per_sec * dt_seconds.max(0.0);
+        self.current_aim = Vec3::new(yaw.det_cos(), yaw.det_sin(), 0.0);
         self.current_aim
     }
 
@@ -536,7 +537,7 @@ impl Aimer {
             && a.turn_started.is_some()
         {
             let el = now.0.saturating_sub(a.err_from.0) as f32 * dt_seconds.max(1e-4);
-            let left = (-el / tr.settle_s).exp();
+            let left = (-el / tr.settle_s).det_exp();
             let side = if rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
             a.err0 = (
                 a.err0.0 * left + side * rng.range_f32(0.6, 1.0) * FLINCH_RAD,
@@ -676,18 +677,18 @@ impl Aimer {
         }
 
         // Follow the target's angle with a lag.
-        let k = 1.0 - (-dt / tr.track_lag_s).exp();
+        let k = 1.0 - (-dt / tr.track_lag_s).det_exp();
         a.tracked = (
             wrap_pi(a.tracked.0 + wrap_pi(iy - a.tracked.0) * k),
             a.tracked.1 + (ip - a.tracked.1) * k,
         );
 
         // The flick's error settles; the sway drifts; recoil recovers.
-        let settle = (-(now.0.saturating_sub(a.err_from.0) as f32 * dt) / tr.settle_s).exp();
+        let settle = (-(now.0.saturating_sub(a.err_from.0) as f32 * dt) / tr.settle_s).det_exp();
         let opening = match fire_at {
             Some(f) if now.0 >= f => {
                 let since = (now.0 - f) as f32 * dt;
-                1.0 + (OPENING_ERROR_MULT - 1.0) * (-since / OPENING_FADE_S).exp()
+                1.0 + (OPENING_ERROR_MULT - 1.0) * (-since / OPENING_FADE_S).det_exp()
             }
             _ => OPENING_ERROR_MULT,
         };
@@ -695,13 +696,13 @@ impl Aimer {
             * (1.0 + i.suppression.clamp(0.0, 1.0) * 2.0)
             * (1.0 + spread_per * conc)
             * opening;
-        let th = 1.0 - (-dt / WOBBLE_TAU_S).exp();
+        let th = 1.0 - (-dt / WOBBLE_TAU_S).det_exp();
         let kick = (2.0 * th - th * th).sqrt();
         self.wobble = (
             self.wobble.0 * (1.0 - th) + kick * normalish(rng),
             self.wobble.1 * (1.0 - th) + kick * normalish(rng),
         );
-        self.recoil *= (-dt / RECOIL_RECOVER_S).exp();
+        self.recoil *= (-dt / RECOIL_RECOVER_S).det_exp();
 
         let yaw = a.tracked.0 + a.err0.0 * settle + self.wobble.0 * sway;
         let pitch = a.tracked.1 + a.err0.1 * settle + self.wobble.1 * sway * 0.7 + self.recoil;
@@ -983,7 +984,7 @@ mod tests {
                     &mut rng,
                 );
                 if t > 30 {
-                    max_off = max_off.max(dir.y.atan2(dir.x).abs());
+                    max_off = max_off.max(dir.y.det_atan2(dir.x).abs());
                 }
                 if ready && first.is_none() {
                     first = Some(t);
@@ -1344,7 +1345,7 @@ mod tests {
         for _ in 0..30 {
             d = a.sweep(0.5, 1.0 / 30.0);
         }
-        assert!((d.y.atan2(d.x) - 0.5).abs() < 1e-3, "{d:?}");
+        assert!((d.y.det_atan2(d.x) - 0.5).abs() < 1e-3, "{d:?}");
         assert!(d.z.abs() < 1e-6);
     }
 
@@ -1528,7 +1529,7 @@ mod tests {
             // the target jumps round the bot every second
             let ang = (t / 30) as f32 * 2.3;
             (
-                Vec3::new(ang.cos() * 15.0, ang.sin() * 15.0, 2.0),
+                Vec3::new(ang.det_cos() * 15.0, ang.det_sin() * 15.0, 2.0),
                 Vec3::ZERO,
                 true,
             )

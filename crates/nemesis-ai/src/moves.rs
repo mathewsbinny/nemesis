@@ -7,6 +7,7 @@
 //! know: the threat is the bot's own contact, and the only world query is whether the ground beside it is walkable.
 
 use nemesis_core::{DeterministicRng, RngDomain};
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{Vec3, WorldSeed};
 
 /// The posture a bot asks for (`prone` only where the host's game has it: BFBC2, BFBC1 and BF1943 do not).
@@ -319,7 +320,7 @@ impl MoveStyle {
             self.heading = Some(want);
             return dir;
         };
-        let (hy, wy) = (h.y.atan2(h.x), want.y.atan2(want.x));
+        let (hy, wy) = (h.y.det_atan2(h.x), want.y.det_atan2(want.x));
         let mut d = wy - hy;
         while d > core::f32::consts::PI {
             d -= core::f32::consts::TAU;
@@ -334,7 +335,7 @@ impl MoveStyle {
         } else {
             wy
         };
-        let out = Vec3::new(out_yaw.cos(), out_yaw.sin(), 0.0);
+        let out = Vec3::new(out_yaw.det_cos(), out_yaw.det_sin(), 0.0);
         self.heading = Some(out);
         let len = flat(dir).length();
         Vec3::new(out.x * len, out.y * len, dir.z)
@@ -483,7 +484,7 @@ mod tests {
         );
         // A reversal is turned through, not snapped.
         let d = m.smooth(Vec3::new(-1.0, 0.0, 0.0), dt, &t);
-        let turned = d.y.atan2(d.x).abs();
+        let turned = d.y.det_atan2(d.x).abs();
         assert!((turned - t.heading_rate * dt).abs() < 1e-3, "{d:?}");
         let mut n = 1;
         loop {

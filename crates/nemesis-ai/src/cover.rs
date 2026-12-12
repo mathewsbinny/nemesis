@@ -16,6 +16,7 @@
 //! Deterministic: no clocks or randomness; ticks and a per-agent seed. Tunings are estimates (`[E]`) until a live run.
 
 use nemesis_nav::{NavCover, NavCoverQuery, NavWorld};
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{LocomotionDomain, Tick, Vec3};
 
 /// The threat's eye over its feet, metres (causeway's cover check uses the same).
@@ -395,7 +396,7 @@ pub fn sample_cover(
     let n = t.fallback_rays.max(4);
     for i in 0..n {
         let a = i as f32 * core::f32::consts::TAU / n as f32;
-        let dir = Vec3::new(a.cos(), a.sin(), 0.0);
+        let dir = Vec3::new(a.det_cos(), a.det_sin(), 0.0);
         let to = me + dir.scale(t.fallback_radius_m);
         let Some(hit) = nw.raycast(me, to, LocomotionDomain::Foot) else {
             continue;

@@ -1,6 +1,7 @@
 //! Lightweight deterministic 2D spatial influence map for threat, presence, and flanking queries.
 
 use nemesis_nav::NavBackend;
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{Aabb, LocomotionDomain, Vec3};
 
 /// Low-resolution 2D spatial grid tracking friendly presence and perceived enemy threat.
@@ -122,7 +123,7 @@ impl InfluenceMap2D {
         domain: LocomotionDomain,
     ) -> Option<Vec3> {
         let to_origin = origin - threat_pos;
-        let base_angle = to_origin.y.atan2(to_origin.x);
+        let base_angle = to_origin.y.det_atan2(to_origin.x);
         // Evaluate lateral flank angles (70, 95, 120 degrees) on the requested side first, then fallback.
         let sign = if side_sign >= 0.0 { 1.0 } else { -1.0 };
         let offsets_deg: [f32; 6] = [
@@ -138,8 +139,8 @@ impl InfluenceMap2D {
         for deg in offsets_deg {
             let ang = base_angle + deg.to_radians();
             let cand = Vec3::new(
-                threat_pos.x + ang.cos() * flank_radius,
-                threat_pos.y + ang.sin() * flank_radius,
+                threat_pos.x + ang.det_cos() * flank_radius,
+                threat_pos.y + ang.det_sin() * flank_radius,
                 origin.z,
             );
             if !nav.is_traversable(cand, domain) {
