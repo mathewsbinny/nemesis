@@ -178,6 +178,31 @@ human in that seat.
   - tests: `motor.rs` unit tests (traits and caps over every skill and form, reaction from full awareness, flick
     settles but never to zero, lag on a strafing target, the turn cap every tick, recoil, opening shots, flinch) and
     `nemesis-sim` phase23.
+- **Built — target choice by vehicle domain (round BOT-TARGET-DOMAIN; `target_domain.rs`).** A soldier on foot
+  fights what his kit can hurt, as BFBC2's own AI does (the user's ruling, 2026-12-12):
+  - each kit's weapons carry DICE's AI strengths against four classes, infantry, light armour, heavy armour and
+    aircraft (BFBC2's `WeaponData.Strengths`, `AI/Weapons`): assault rifle 3 / 1.5 / 0.1 / 0.1, SMG 5 / 2 / 0.1 /
+    0.1, LMG 6 / 3 / 0.1 / 0.1, sniper rifle 10 / 0.1 / 0 / 0.1, anti-tank launcher 2 / 8 / 5 / 4 (from 8 m). Below
+    1.5 a weapon is of no use against that class (ours);
+  - a target's class comes from its domain while it is seen, and is remembered while it is not (never omniscient):
+    `Foot` infantry, `Wheeled` / `Naval` / `Amphibious` light armour, `Tracked` heavy armour, air domains aircraft.
+    The host may say what a seated soldier is (`set_seat_class`): its vehicle's class, or infantry in an open seat (a
+    gunner on an exposed mount, DICE's unshielded entry). A seated `Foot` entity with no class from the host counts
+    as light armour;
+  - among the contacts the kit can hurt, the target is the perception's threat score times a weight that grows with
+    the weapon's strength and the target's danger (ours, after DICE's `TargetStrengthFactor` and
+    `TargetDangerFactor`); among infantry the perception's order is unchanged;
+  - the weapon is the stronger useful one: an engineer (`Engineer`, `AntiArmor`) asks for his launcher
+    (`desired_slot` `SLOT_LAUNCHER` = 5) against armour, fires it 0.9 s after asking and then every 4 s (ours), and
+    holds fire when the host reports it empty (`set_launcher_rounds`);
+  - armour he cannot hurt, in sight within 120 m, is watched (still the intent's target, still spotted) but never
+    shot at: cover from it scores 0.45 more, and he neither engages nor investigates it; a target he can hurt in
+    sight is fought instead;
+  - a seated agent fights with its seat's gun as before (no class rule);
+  - `target_choice` reports each agent's target, class and weapon;
+  - tests: `target_domain.rs` unit tests and `nemesis-sim` phase26 (a rifleman holds small-arms fire on a tank at
+    50 m and takes cover; an engineer fires his launcher at it; both shoot infantry with their primary; a crewman who
+    gets out is a rifle target on the next tick; an exposed gunner is infantry).
 - **Planned — attack tokens.** Only a few agents fully commit to shooting one target at a time; the rest
   reposition, suppress or flank; a missed first shot gives away the shooter's direction. Acceptance: a human's
   time-to-death stays within the range seen in human-versus-human play.

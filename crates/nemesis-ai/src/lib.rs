@@ -28,6 +28,7 @@ pub mod perch;
 pub mod spread;
 pub mod squad;
 pub mod strategic;
+pub mod target_domain;
 pub mod telemetry;
 pub mod vehicle_use;
 pub mod vehicles;
@@ -116,6 +117,10 @@ pub use squad::{CoverQuery, CoverReservationTable, SquadPolicy, SquadRole};
 pub use strategic::{
     PlatoonPolicy, StrategicCommanderPolicy, ZoneObjective, rank_zones, team_contacts,
     unit_from_graph,
+};
+pub use target_domain::{
+    ARMOUR_COVER_M, Arm, ArmProfile, KitArms, MIN_USEFUL_STRENGTH, SLOT_LAUNCHER, Strengths,
+    TargetChoice, TargetClass, target_weight,
 };
 pub use telemetry::{
     AgentTraceEvent, DebugDrawBuffer, DebugLine, DebugSphere, TelemetryLog, TelemetryMask,
