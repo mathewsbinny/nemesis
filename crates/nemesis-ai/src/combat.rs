@@ -2240,8 +2240,10 @@ impl AgentController for TacticalAgentManager {
             .get(&agent.agent_id.index())
             .copied()
             .unwrap_or(0.0);
-        let hold_bonus = if nav_cover && st.cover.phase.in_cover() {
-            cover_tuning.hold_bonus
+        // From the tick after the claim, running to the spot as well as at it (FIX-T5-BOTS: given only at the spot,
+        // the run was given up whenever the fight scored a little higher; MP_005 had 3 arrivals in 15 minutes).
+        let hold_bonus = if nav_cover {
+            st.cover.hold_bonus(world.tick, &cover_tuning)
         } else {
             0.0
         };

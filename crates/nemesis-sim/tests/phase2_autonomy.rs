@@ -9,6 +9,8 @@ use nemesis_proto::{
 };
 use nemesis_sim::{ScheduledTrigger, SimArena, run_scenario, verify_replay};
 
+mod ratchet;
+
 #[test]
 fn agent_navigates_around_wall_to_reach_objective() {
     let bounds = Aabb::new(Vec3::new(-20.0, -20.0, 0.0), Vec3::new(20.0, 20.0, 5.0));
@@ -248,6 +250,10 @@ fn tactical_1v1_duel_takes_cover_emits_telemetry_and_replays_bit_identically() {
             assert_eq!(hashes, report.tick_hashes);
         }
     }
+    ratchet::check(
+        "phase2_duel",
+        &format!("{:016x}", report.tick_hashes.last().copied().unwrap_or(0)),
+    );
 }
 
 #[test]

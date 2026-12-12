@@ -14,6 +14,8 @@ use nemesis_nav::{
 use nemesis_proto::{Aabb, FactionId, LocomotionDomain, ReplayFile, Tick, Vec3, WorldSeed};
 use nemesis_sim::{ScheduledTrigger, SimArena, run_scenario, verify_replay};
 
+mod ratchet;
+
 /// A field 40 m wide with a wall at x = 0 from y = -15 to 15; the way round goes by y = 18. A gate in the
 /// wall (link 7) opens on a `LinkState` event.
 #[derive(Debug, Clone)]
@@ -207,6 +209,7 @@ fn replays_carry_nav_events_and_reproduce_the_run() {
         panic!("replay diverged: {out:?}");
     };
     assert_eq!(out.last().map(|o| o.state_hash), Some(hash));
+    ratchet::check("phase12_nav_event_shortcut", &format!("{hash:016x}"));
     // Without the event the replay diverges (the event is what changed the run).
     let mut stripped = decoded.clone();
     for f in &mut stripped.frames {
@@ -238,4 +241,26 @@ fn nav_events_reach_the_world_on_ticks_without_an_active_agent() {
     let out = runtime.step(&input, &mut mgr);
     assert!(out.commands.is_empty(), "no agent is registered");
     assert_eq!(mgr.nav_world().map(NavWorld::version), Some(1));
+}
+
+/// The test world keeps the `NavWorld` contract (`nemesis_nav::conformance`, rounds TEST-GAPS1 and BOT-CONTRACT1):
+/// with events, its gate's `LinkState` moves the version once and the same event again changes nothing.
+#[test]
+fn the_gate_world_conforms() {
+    let mut site = nemesis_nav::conformance::Site::new(
+        LocomotionDomain::Foot,
+        vec![(Vec3::new(-15.0, 0.0, 1.0), Vec3::new(15.0, 0.0, 1.0))],
+        None,
+    );
+    site.snap = 1.0;
+    site.world_events = vec![NavEvent::LinkState {
+        link: 7,
+        open: true,
+    }];
+    let r = nemesis_nav::conformance::check(&GateWorld::new, &site);
+    r.assert_ok();
+    assert!(
+        r.rules().contains(&"NW-EV-6"),
+        "the gate's event is checked"
+    );
 }

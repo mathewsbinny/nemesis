@@ -4,6 +4,9 @@
 
 pub mod backend;
 pub mod blocking;
+/// The `NavWorld` conformance suite (feature `conformance`; built for nemesis's own tests too).
+#[cfg(any(test, feature = "conformance"))]
+pub mod conformance;
 pub mod graph;
 pub mod grid;
 pub mod navmesh;

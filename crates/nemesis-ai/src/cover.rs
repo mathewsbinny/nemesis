@@ -604,6 +604,17 @@ impl CoverState {
         std::mem::take(&mut self.events)
     }
 
+    /// The take-cover score's bonus for a spot the agent already chose: from the tick after the claim, on the run
+    /// as well as at the spot, so a run to cover is not given up the moment the fight scores a little higher (the
+    /// claim tick itself gets none: the choice of cover is still the arbitration's to make).
+    pub fn hold_bonus(&self, now: Tick, t: &CoverTuning) -> f32 {
+        if self.active() && now > self.claimed_at {
+            t.hold_bonus
+        } else {
+            0.0
+        }
+    }
+
     /// Whether a search may run now.
     pub fn may_search(&self, now: Tick) -> bool {
         now >= self.retry_at
@@ -651,12 +662,18 @@ impl CoverState {
             CoverEnd::Exposed => self.stats.dropped_exposed += 1,
             _ => {}
         }
-        if matches!(
-            why,
-            CoverEnd::Destroyed | CoverEnd::Exposed | CoverEnd::Unreachable
-        ) {
-            // Another spot may be searched for after a short pause.
-            self.retry_at = Tick(now.0 + t.retry_ticks / 3);
+        match why {
+            CoverEnd::Destroyed | CoverEnd::Exposed | CoverEnd::Unreachable => {
+                // Another spot may be searched for after a short pause.
+                self.retry_at = Tick(now.0 + t.retry_ticks / 3);
+            }
+            CoverEnd::Superseded => {
+                // Another intent out-scored cover: no new search for the full pause. Without it a spot was claimed
+                // and given up again every tick while the fight out-scored cover (LIVE-TRAIN-5 MP_005: 20,399 claims,
+                // 20,392 superseded, 3 arrivals).
+                self.retry_at = Tick(now.0 + t.retry_ticks);
+            }
+            _ => {}
         }
         self.events.push(CoverEvent {
             tick: now,
@@ -1039,6 +1056,48 @@ mod tests {
         ));
         assert_eq!(ev[0].kind, CoverEventKind::Claim);
         assert_eq!(ev[1].kind, CoverEventKind::Arrive);
+    }
+
+    /// FIX-T5-BOTS (LIVE-TRAIN-5 MP_005: 20,399 claims, 20,392 superseded, 3 arrivals): the manager's loop with the
+    /// fight out-scoring cover every tick claims a spot, gives it up as superseded, and must not claim again before
+    /// the retry pause; a spot the agent chose keeps the hold bonus on the run, not only at the spot.
+    #[test]
+    fn a_superseded_spot_waits_the_retry_and_a_chosen_run_keeps_the_hold_bonus() {
+        let w = WallWorld {
+            wall_h: 1.2,
+            gone: false,
+            baked: true,
+        };
+        let t = CoverTuning::default();
+        let spot = search_cover(&w, Vec3::new(0.0, 4.0, 0.0), THREAT, &t, false, &|_| false)
+            .expect("cover");
+        // Engage always wins: as combat.rs does, claim when a search may run, then give the spot up.
+        let mut c = CoverState::new(7);
+        let mut claims = 0;
+        for n in 0..300u64 {
+            let now = Tick(n);
+            if !c.active() && c.may_search(now) {
+                c.claim(spot, now, 0);
+                claims += 1;
+                assert_eq!(c.hold_bonus(now, &t), 0.0, "the claim tick earns no bonus");
+            }
+            if c.active() {
+                c.leave(CoverEnd::Superseded, now, &t);
+            }
+        }
+        let most = 300 / t.retry_ticks + 1;
+        assert!(
+            claims <= most,
+            "{claims} claims in 300 ticks (at most {most})"
+        );
+        // Chosen: the run keeps the bonus from the next tick, before the spot is reached.
+        let mut c = CoverState::new(7);
+        c.claim(spot, Tick(10), 0);
+        assert_eq!(c.phase, CoverPhase::Moving);
+        assert_eq!(c.hold_bonus(Tick(10), &t), 0.0);
+        assert_eq!(c.hold_bonus(Tick(11), &t), t.hold_bonus);
+        c.leave(CoverEnd::Recovered, Tick(12), &t);
+        assert_eq!(c.hold_bonus(Tick(13), &t), 0.0, "no spot, no bonus");
     }
 
     #[test]
