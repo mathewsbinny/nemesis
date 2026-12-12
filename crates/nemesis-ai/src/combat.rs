@@ -2093,6 +2093,7 @@ impl AgentController for TacticalAgentManager {
 
         if domain == LocomotionDomain::Foot && self.nav_world.is_none() {
             let mut chute_intents = AgentIntents::default();
+            chute_intents.aim.aim_dir = st.aimer.current();
             if evaluate_parachute_drop(
                 my_pos,
                 my_vel,
@@ -2342,6 +2343,10 @@ impl AgentController for TacticalAgentManager {
 
         // 3. Hierarchical Task Execution ("How") across orthogonal channels.
         let mut intents = AgentIntents::default();
+        // A tick that sets no aim keeps the current one (FIX-T5-BOTS): the channel's default is +x, so a bot standing
+        // with nothing in sight (or any branch that left the aim alone) snapped its view to +x and back the next
+        // time the aimer turned it (LIVE-TRAIN-5: 216 snaps on MP_005, 196 on MP_004, 32 on Wake with 0 fights).
+        intents.aim.aim_dir = st.aimer.current();
 
         // Evaluate kit/support role behaviors (Medic heal/revive, Engineer repair, Support resupply).
         let support_goal = evaluate_kit_support(

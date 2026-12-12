@@ -197,6 +197,26 @@ fn a_long_walk_is_sprinted_and_a_contact_ends_it() {
     assert_eq!(visible_sprints, 0);
 }
 
+/// FIX-T5-BOTS (LIVE-TRAIN-5: 216 snaps on MP_005, 196 on MP_004, 32 on Wake with no fight at all): a bot that walks
+/// south to its objective and stands there with nothing in sight keeps looking where it looked; before, a tick that
+/// set no aim sent the channel's default (+x), a 90 degree snap and another one back.
+#[test]
+fn a_bot_that_stops_with_nothing_in_sight_keeps_its_aim() {
+    let mut m = manager();
+    m.set_objective(0, Vec3::new(0.0, -12.0, Z));
+    let trace = run(arena(None), &mut m, 2306, 600);
+    let stood = trace
+        .iter()
+        .filter(|(c, _)| c.desired_speed <= 0.1 || c.move_dir.length_sq() < 1e-6)
+        .count();
+    assert!(stood > 30, "it stops at the objective: {stood}");
+    let aim_cap = HUMAN_MAX_TURN_RATE_RAD_PER_SEC * DT * 2.0f32.sqrt() + 1e-3;
+    for (i, w) in trace.windows(2).enumerate() {
+        let d = angle(w[0].0.aim_dir, w[1].0.aim_dir);
+        assert!(d <= aim_cap, "aim snap {d} at tick {}", i + 1);
+    }
+}
+
 #[test]
 fn aim_and_movement_replay_identically() {
     let a = run(

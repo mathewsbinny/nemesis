@@ -488,6 +488,12 @@ impl Aimer {
         self.stats
     }
 
+    /// Where the aim points now (what a tick that turns nothing keeps).
+    #[must_use]
+    pub const fn current(&self) -> Vec3 {
+        self.current_aim
+    }
+
     /// The next tracked target's concealment `c` in `[0, 1]`: aim sway grows by `spread_per * c` (as a
     /// multiple), and the settle time before the first shot by `settle_s_per * c` seconds.
     pub fn set_target_concealment(&mut self, c: f32, spread_per: f32, settle_s_per: f32) {
