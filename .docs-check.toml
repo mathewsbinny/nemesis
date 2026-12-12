@@ -1,0 +1,11 @@
+# docs-check configuration (battlefield-opfor's tools/docs-check; CONTRIBUTING.md, "Documentation").
+# Run: docs-check --hygiene --deny-warnings docs README.md CONTRIBUTING.md CHANGELOG.md ROADMAP.md
+
+# Markdown that follows the standard: front matter, one H1 equal to the title, kebab-case names, no forbidden folders.
+standard = ["docs"]
+
+# Folders never allowed under docs/: plans and defects are tasks; research becomes reference or explanation, or it
+# is deleted.
+forbidden-dirs = ["research", "plans", "goals", "issues", "archive", "rounds", "procedures", "deliverables"]
+
+review-days = 180
