@@ -1,59 +1,70 @@
 # Contributing to Nemesis
 
-> **Document Status**: Initial Conventions (Phase 0)
+Nemesis is long-lived infrastructure, so clarity, determinism and tests come before features. Read the
+[design principles](docs/explanation/design-principles.md) and the [architecture](docs/explanation/architecture.md)
+first.
 
-Thank you for your interest in **Nemesis**. Nemesis is designed as long-term foundational infrastructure for autonomous intelligence. We prioritize architectural clarity, determinism, testability, and maintainability over rapid feature accumulation.
+## Rules
+1. **Engine independence.** No game, engine SDK or title-specific asset in any crate
+   ([decision 0002](docs/decisions/0002-engine-agnostic-scope.md)).
+2. **Determinism.** In `nemesis-core`, `nemesis-nav`, `nemesis-ai` and `nemesis-sim`:
+   - never read a clock (`std::time::Instant`, system time) in simulation logic;
+   - never use thread or OS randomness; use the agent's or world's seeded stream;
+   - never let `HashMap` / `HashSet` iteration order reach state or output.
+3. **Bot honesty.** No behaviour may read information a human in the bot's seat could not have, or remove the human
+   limits on reaction and aim ([decision 0004](docs/decisions/0004-bots-never-omniscient-never-perfect.md)).
+4. **No speculative stubs.** No empty modules, unused traits or placeholder crates.
+5. **Dependencies.** The workspace has none. A new one must justify its build time, size and maintenance in the pull
+   request.
+6. **Safety.** `unsafe` is forbidden by the workspace lints, except in `nemesis-ffi`, where every `unsafe` block has a
+   `// SAFETY:` comment.
+7. **Errors and types.** Typed `Result`s at API boundaries; no `unwrap()` / `expect()` in library code (clippy warns);
+   newtypes for ids, ticks and units.
 
----
+## Build and check
+The toolchain is pinned in `rust-toolchain.toml` (1.100.0). CI (`.github/workflows/ci.yml`) runs:
 
-## 1. Core Contribution Rules
+```powershell
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo test --locked --workspace --target i686-pc-windows-msvc
+```
 
-1. **Preserve Engine Independence**: Never introduce dependencies on specific game engines, proprietary SDKs, or title-specific assets into Nemesis core crates.
-2. **Preserve Determinism**: Any code inside `nemesis-core`, `nemesis-nav`, `nemesis-ai`, or `nemesis-sim` must be deterministic:
-   - Never use `std::time::Instant` or system clocks in simulation logic.
-   - Never use OS/thread-local randomness; always use the provided deterministic RNG stream.
-   - Never iterate over `HashMap` / `HashSet` in ways that affect simulation state or output order.
-3. **No Speculative Stubs**: Do not submit empty modules, unused traits, or placeholder crates merely to populate the repository. Introduce abstractions only when backed by concrete use cases and tests.
-4. **Honest Documentation**: Clearly distinguish between *implemented & verified* functionality and *proposed* designs. Do not document unimplemented features as if they exist.
-5. **Justify Dependencies**: Every new crate dependency must be justified in the PR description (compile time, binary size, maintenance health, and why it is needed).
+The 32-bit run matters: hosts link Nemesis into 32-bit programs, and replays must be bit-identical there.
 
----
+## Tests
+Every change to behaviour comes with headless tests:
+- unit tests for algorithms and state transitions;
+- a `nemesis-sim` scenario for agent, squad or commander behaviour (`crates/nemesis-sim/tests/`);
+- determinism: repeated runs give identical hashes. If a scenario's recorded hash changes on purpose, re-record it
+  with a reason (`NEMESIS_BLESS_REASON`, see [simulation and replay](docs/explanation/simulation-and-replay.md#the-hash-ratchet));
+- benchmark numbers before and after for changes to hot loops (`nemesis-bench`).
 
-## 2. Design & Architectural Changes
+## Protocol changes
+A change to `nemesis-proto` follows [decision 0003](docs/decisions/0003-protocol-versioning.md): bump
+`CURRENT_PROTOCOL_VERSION` (minor for additions only), add a `CHANGELOG.md` entry, update
+[the protocol reference](docs/reference/protocol.md) and pin the new values in
+`crates/nemesis-proto/tests/wire_contract.rs`.
 
-Before implementing a major subsystem, protocol change, or new crate:
-1. Review [the architecture](docs/explanation/architecture.md) and [the design principles](docs/explanation/design-principles.md).
-2. For non-trivial design decisions, write a short Architecture Decision Record (ADR) under `docs/adr/` documenting:
-   - Context & problem statement
-   - Considered options and trade-offs
-   - Chosen decision and consequences
-   - Open questions / reversibility
+## Documentation
+The docs follow one standard: [Diátaxis](https://diataxis.fr/) types plus decision records.
+- Pages live in `docs/tutorials/`, `docs/how-to/`, `docs/reference/`, `docs/explanation/` or `docs/decisions/`, with
+  lower-case kebab-case names. Decision records are `NNNN-title.md` and are listed in `docs/decisions/README.md`.
+- Every page under `docs/` starts with YAML front matter (`title`, `type`, `audience`, `status`, `owner`,
+  `last-reviewed`), and its one H1 equals the title.
+- A page says what is true now. Anything not built is marked planned. A behaviour change updates
+  [the behaviour reference](docs/reference/behaviour.md); a new lasting decision gets a decision record.
+- No game-specific material: a host documents its own mapping.
 
----
+`docs-check` (from battlefield-opfor's `tools/docs-check`) checks links, anchors, front matter, names and public-text
+hygiene. CI installs it at a pinned commit (`DOCS_CHECK_REV` in `ci.yml`); to run it locally:
 
-## 3. Rust Coding & Safety Standards *(Once Code Implementation Begins)*
+```powershell
+cargo install --locked --git https://github.com/<owner>/battlefield-opfor --rev <DOCS_CHECK_REV> docs-check
+docs-check --hygiene --deny-warnings docs README.md CONTRIBUTING.md CHANGELOG.md ROADMAP.md
+```
 
-- **Formatting & Linting**: All code must pass `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
-- **Unsafe Code**:
-  - Core crates (`nemesis-proto`, `nemesis-core`, `nemesis-nav`, `nemesis-ai`, `nemesis-sim`) should enforce `#![forbid(unsafe_code)]`.
-  - `unsafe` is permitted only in `nemesis-ffi` (C ABI boundary) and audited transport layers (`nemesis-ipc`), with a `// SAFETY:` comment on every `unsafe` block.
-- **Error Handling**: Use explicit, typed errors (`Result`) at API boundaries; avoid `unwrap()` / `expect()` in library code outside tests.
-- **Strong Typing**: Use newtypes for IDs, ticks, and physical units rather than raw `u64`/`f32` where confusion is possible.
-
----
-
-## 4. Testing Requirements
-
-Every behavioral or architectural PR must include headless tests:
-- **Unit tests** for algorithms, math, and state transitions.
-- **Deterministic scenario tests** in `nemesis-sim` for agent, squad, or command behaviors.
-- **Determinism regression check**: Verify that repeated runs produce identical state hashes.
-- **Benchmarks**: Performance-sensitive changes to hot loops should include before/after benchmark numbers.
-
----
-
-## 5. Commit & Pull Request Conventions
-
-- Keep pull requests small, focused, and reviewable.
-- Separate pure refactoring from behavioral changes whenever possible.
-- Use clear, imperative commit messages describing *what* changed and *why*.
+## Commits and pull requests
+- Small, focused pull requests; refactoring separate from behaviour changes.
+- Imperative commit messages that say what changed and why.

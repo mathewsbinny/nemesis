@@ -1,104 +1,68 @@
-# Simulation, Determinism, Testing & Replay
-
-> **Document Status**: Proposed Architecture (Phase 0 — Pre-Implementation)
-> Testing and headless simulation are foundational capabilities in Nemesis, not afterthoughts. Developers must be able to build, debug, benchmark, and verify agents, squads, and commanders without ever launching a game engine.
-
 ---
-
-## 1. Headless Simulation (`nemesis-sim`)
-
-`nemesis-sim` is a lightweight, deterministic, engine-independent world simulator that implements the exact same `nemesis-proto` host contract as a real game engine.
-
-### Capabilities (Planned)
-- **Synthetic Environments**:
-  - Open arenas, grid/obstacle courses, urban/building cover layouts, choke points, and multi-objective theatre maps defined in declarative scenario files (e.g., TOML/RON/JSON).
-  - Simple 2D and 2.5D/3D continuous physics (kinematic movement, collision bounds, line-of-sight raycasting against AABBs/polygons, ballistic projectiles or hitscan combat).
-  - Configurable entity archetypes (infantry, light/heavy vehicles, aerial units) with customizable sensors, speeds, health, and weapons.
-  - Dynamic environmental events (smoke/occlusion zones, destructible cover, shifting capture zones, reinforcement waves).
-- **Fast-Forward Execution**: Because there is no rendering or real-time sleep, simulations can run at thousands of ticks per second, enabling rapid iteration and Monte Carlo statistical evaluation across many seeds.
-
+title: Simulation and replay
+type: explanation
+audience: developer
+status: current
+owner: sim
+last-reviewed: 2026-12-12
 ---
+# Simulation and replay
 
-## 2. Determinism Architecture
+Nemesis is developed without a game. Every behaviour is built and checked in a headless simulator, and every run can
+be replayed from its inputs alone. This page explains how that works and why it can be trusted.
 
-Determinism is enforced structurally across `nemesis-core`, `nemesis-nav`, `nemesis-ai`, and `nemesis-sim`:
+## The headless simulator (`nemesis-sim`)
+`SimArena` (`crates/nemesis-sim/src/arena.rs`) is a small host that speaks the same protocol as a real game:
+- it holds entities (faction, locomotion domain, transform, velocity, health, flags) and box obstacles that can block
+  sight, movement or both;
+- each tick it builds a `WorldStepInput`, and after the step it applies the commands: movement clamped to the arena
+  and blocked by obstacles, aim, and simple hit-scan fire with a cooldown;
+- `ScheduledTrigger`s change the world at a given tick (an obstacle removed, an event raised), so a test can break a
+  bridge or fire a shot at a set time.
 
-1. **Fixed Simulation Timestep**: All math and timers advance in discrete integer ticks (`Tick(u64)`) with a fixed `dt` per tick. Wall-clock time is never read inside simulation logic.
-2. **Deterministic Seeded PRNG**:
-   - Every simulation run starts with a root `WorldSeed(u64)`.
-   - Each subsystem and agent derives an independent deterministic PRNG stream (e.g., splitmix/PCG/ChaCha seeded from `(WorldSeed, DomainTag, AgentId)`), ensuring that adding or removing one agent does not perturb the random sequence of unrelated agents.
-3. **Deterministic Ordering**:
-   - Entity, agent, squad, and order iterations always proceed in ascending handle/ID order.
-   - Nondeterministic hash maps (`std::collections::HashMap` with default `RandomState`) are prohibited for any iteration that affects simulation state.
-4. **Floating-Point Discipline**:
-   - Standard IEEE-754 `f32`/`f64` with deterministic reduction order guarantees **same-platform bit-exact determinism** (sufficient for CI, replay, and local debugging).
-   - Cross-platform bit-exact determinism (e.g., x86_64 vs. ARM64 with FMA differences) is noted as a future hardening goal if lockstep networking is ever required, rather than forcing fixed-point math prematurely.
-5. **Determinism Verification Test**: CI will run identical scenarios twice (including single-threaded vs. parallel-phase execution) and assert identical final state hashes and command logs.
+`run_scenario` (`scenario.rs`) runs an arena and a runtime together for a number of ticks, checks every command for
+non-finite values, and returns each tick's state hash and, on request, the replay.
 
----
+There is no rendering and no real-time wait, so scenarios run far faster than a game.
 
-## 3. Multi-Level Testing Strategy
+## Why the results repeat
+The runtime's rules (fixed ticks, seeded per-agent RNG streams, ordered iteration, a fixed merge order for parallel
+work; see [architecture](architecture.md#determinism)) mean the same inputs give the same state. Each tick ends with
+an FNV-1a hash of that state, so any difference shows up as a different number on the first tick it happens.
 
-Nemesis's test pyramid spans five levels, all executable headlessly via `cargo test`:
+Results are bit-identical on one platform. Floating-point functions from the platform's C library may differ in the
+last bit elsewhere, so the recorded hashes are for Windows, where the 64-bit and 32-bit builds agree; on other
+systems the ratchet prints the value and does not compare it. CI runs the tests on 64-bit Linux and 32-bit Windows.
 
-| Level | Scope | Example Assertions |
-| :--- | :--- | :--- |
-| **1. Unit Tests** | Pure math, spatial indices, belief decay, utility curves, BT nodes, pathfinding | A* finds optimal path; belief confidence decays to 0 after timeout; cover scorer ranks shielded tile higher than exposed tile. |
-| **2. Individual Behavior Scenarios** | Single agent or 1v1 duels in synthetic arenas | Agent navigates around obstacle to waypoint; agent takes cover when suppressed; agent reloads when ammo depleted and threat occluded. |
-| **3. Squad Coordination Scenarios** | 1–2 squads (4–16 agents) executing tactical drills | Squad executes fix-and-flank against fortified position; squad leader succession occurs within N ticks of leader incapacitation; agents do not stack on identical cover slots. |
-| **4. Strategic & Combined-Arms Scenarios** | Multi-squad forces + vehicles + objectives | Commander reallocates reserve squad to undefended objective; anti-armor unit prioritizes vehicle over distant infantry; force adapts when primary route is blocked. |
-| **5. Property, Fuzz & Scale Benchmarks** | Randomized seeds, edge cases, high agent counts | Zero panics across 100 seeds; deterministic hash match; tick latency stays within budget at 100, 500, and 1,000+ agents. |
+## Replays
+A `.nemreplay` file records the header (protocol version, seed, host capabilities) and, for each tick, the input and
+the expected state hash. It does not record the commands: `verify_replay` feeds the inputs to a fresh runtime with no
+host at all and fails at the first tick whose hash differs. A bug seen in a game can therefore be exported, replayed
+and debugged without the game installed. The format is in the [protocol reference](../reference/protocol.md#replay-file-nemreplay).
 
-### Scenario Harness Design
-A scenario test defines:
-- **Setup**: Map geometry, initial entities/factions, AI brains/command hierarchy, and seed.
-- **Triggers** *(Optional)*: Timed world mutations (e.g., "at tick 200, destroy bridge obstacle" or "at tick 300, spawn flanking squad").
-- **Invariants** (checked every tick): e.g., no NaN transforms, no agents stuck outside bounds, no invalid commands.
-- **Outcome Assertions** (checked at end or within tick budget): e.g., objective captured, casualty ratio within bounds, order completed.
+## How behaviour is tested
+| Level | Where | Example |
+|---|---|---|
+| unit | each crate's `#[cfg(test)]` modules | A* finds the shortest path; belief confidence decays; utility hysteresis holds |
+| wire contract | `crates/nemesis-proto/tests/wire_contract.rs`, `crates/nemesis-nav/tests/wire_contract.rs` | every flag value, replay header and a whole-stream hash are pinned |
+| scenarios | `crates/nemesis-sim/tests/phase*.rs` | duels, fix and flank, combined arms, learning, game squads, vehicle use, concealment, the commander, sight, fire discipline |
+| determinism | `crates/nemesis-sim/tests/determinism.rs` | two runs with one seed give identical hashes; another seed differs; a replay reproduces every tick |
+| scale | `crates/nemesis-sim/tests/phase6_scale.rs` | 500 and 1,000 agents; parallel and single-threaded hashes match |
+| navigation contract | `nemesis_nav::conformance` | rules every `NavWorld` implementation must pass |
 
----
+### The hash ratchet
+Some scenarios compare their final hash with a value recorded in `crates/nemesis-sim/tests/goldens/<scenario>.txt`.
+Any change in behaviour fails there first. To accept an intended change, re-record it with a reason, which is kept in
+the file:
 
-## 4. Telemetry & Decision Introspection
+```powershell
+$env:NEMESIS_BLESS_REASON = "<why the behaviour changed>"; cargo test -p nemesis-sim
+```
 
-Understanding *why* an autonomous agent made a decision is the hardest part of AI development. Nemesis treats observability as a core feature:
-
-- **Zero-Cost When Disabled**: Telemetry recording is controlled by runtime/per-agent filter masks (inspired by Omni-bot's `debugbot <name> <subsystem>`). When disabled, no trace structs are allocated.
-- **Structured Trace Events**:
-  - `PerceptionTrace`: Contacts detected, lost, or promoted to threats.
-  - `DecisionTrace`: Utility scores for all candidate actions, BT active node path, HFSM state transitions.
-  - `CommandTrace`: Orders issued, accepted, rejected, or completed across echelons.
-  - `NavigationTrace`: Path requests, computed waypoints, local steering forces, stuck events.
-- **Consumption**: Traces can be:
-  - Dumped as structured logs (JSONL) in headless test failures.
-  - Embedded into replay files for frame-by-frame post-mortem inspection.
-  - Streamed live to an in-engine debug overlay or external visual debugger.
-
----
-
-## 5. Replay Format & Visualization
-
-### Replay Architecture
-Because Nemesis is snapshot-in / command-out and deterministic, a replay file only needs to record:
-1. **Header**: Protocol version, `WorldSeed`, initial scenario/map metadata, capability manifest.
-2. **Tick Stream**: Sequence of `WorldStepInput` deltas (and optionally `WorldStepOutput` hashes for divergence detection).
-3. **Optional Telemetry Track**: Embedded decision traces for visual debugging without re-running instrumentation.
-
-**Benefits**:
-- **Bug Reproduction**: A bug observed inside a live game engine can be exported as a compact `.nemreplay` file and replayed headlessly inside `nemesis-sim` with full debugger access—without needing the original game installed.
-- **Regression Diffing**: Replaying a recorded game session against a new AI version highlights exact ticks where decisions diverged.
-
-### Visualization (Future Tooling)
-A lightweight standalone 2D/3D replay viewer (built later, e.g., as a separate desktop/web viewer consuming `.nemreplay` + telemetry streams) can render:
-- Entity positions, vision cones, and perceived belief ghosts (comparing ground truth vs. what an agent actually believes).
-- Active paths, influence map heatmaps, and cover scores.
-- Command hierarchy lines (who ordered whom to do what).
-- Per-tick timeline scrubbing and decision score breakdown for any selected agent.
-
----
-
-## 6. Benchmarking Strategy
-Performance benchmarks (using `criterion` or custom headless harness) will track:
-- **Tick time (p50 / p95 / p99)** across 10, 50, 100, 500, and 1,000+ active agents.
-- **Memory footprint** per agent and per squad.
-- **Subsystem breakdown**: Perception vs. Command vs. Decision vs. Navigation.
-- **Scaling efficiency**: Single-threaded vs. parallel-phase speedup.
+## Inspection and measurement
+- `nemesis-inspect <file.nemreplay> [--jsonl]` prints a replay's version, seed, frame count and totals, or one JSON
+  line per tick.
+- `nemesis-bench` measures p50, p95 and p99 tick times at 100, 500 and 1,000 agents on 1 and 4 threads, and fails if
+  the two thread counts give different hashes.
+- `TelemetryMask` turns on structured decision and perception traces per subsystem; with it off, nothing is
+  recorded.

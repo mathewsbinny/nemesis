@@ -1,12 +1,21 @@
-# Bot Behaviour Specification
+---
+title: Bot behaviour
+type: reference
+audience: developer
+status: current
+owner: ai
+last-reviewed: 2026-12-12
+---
+# Bot behaviour
 
 This document says how Nemesis bots must behave: the rules every behaviour obeys, what each layer does today, and
 what each layer is planned to do. [AI layers](../explanation/ai-layers.md) describes how the code is organised;
 [the protocol](protocol.md) describes what a host sends and receives. This document is the behaviour contract
-that sits between them.
+that sits between them. The rules in section 1 are decisions [0004](../decisions/0004-bots-never-omniscient-never-perfect.md)
+and [0005](../decisions/0005-squad-command-authority.md).
 
-Nemesis is engine- and game-independent ([design principles](../explanation/design-principles.md)), so everything here is
-written in terms of observations, events and commands. A host decides what those map to in its game. The
+Nemesis is engine- and game-independent ([design principles](../explanation/design-principles.md)), so everything
+here is written in terms of observations, events and commands. A host decides what those map to in its game. The
 battlefield-opfor host's game-specific rules (eras, modes, user rulings) are in its own document,
 `docs/engine/bots.md`.
 
