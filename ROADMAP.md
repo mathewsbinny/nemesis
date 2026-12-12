@@ -48,7 +48,7 @@ and `i686`. What each behaviour layer will do is specified in the
 - [ ] Support offline 0.2 m voxel / Recast-compatible 3D convex polygon mesh ingestion (consuming offline collision/terrain exports from external host toolchains without requiring in-game ray-sampling).
 
 ### 11.2 Obstacle Breaching on Stuck (`nemesis-proto`, `nemesis-nav`, `nemesis-ai`)
-- [x] Add `ActionFlags::MELEE` (or breach action flag) to `nemesis-proto` so agents can trigger melee/breach swings across any host adapter.
+- [ ] Add `ActionFlags::MELEE` (or breach action flag) to `nemesis-proto` so agents can trigger melee/breach swings across any host adapter.
 - [ ] Trigger `MELEE` automatically when following a path across a `breach_required` (`FENCE`) waypoint.
 - [ ] Add a staged stuck-recovery ladder in `TacticalAgentManager`: (1) melee/breach forward if blocked by a low/destructible barrier -> (2) jump/lateral strafe escape (consulting `TacticalMemory` stuck-escapes) -> (3) call `NavMesh::block_area` and replan around the obstacle if breaching fails.
 - [ ] Add headless scenario test in `nemesis-sim` verifying an agent breaches a destructible fence, or blocks & detours if the fence does not break.
