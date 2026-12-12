@@ -5,6 +5,7 @@
 //!
 //! Frame and axis conventions as [`crate::flight`].
 
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{Vec3, VehicleControlAxes};
 
 use crate::flight::{CraftKind, CraftState, G};
@@ -68,13 +69,13 @@ impl HeliSim {
         s.roll = (s.roll + roll_in * self.roll_rate * dt).clamp(-0.8, 0.8);
         s.yaw = wrap_pi(s.yaw - a.yaw_rate * self.yaw_rate * dt);
         let thrust = (G + (a.collective + self.neutral_bias) * self.collective_accel).max(0.0);
-        let f = Vec3::new(s.yaw.cos(), s.yaw.sin(), 0.0);
-        let r = Vec3::new(s.yaw.sin(), -s.yaw.cos(), 0.0);
-        let a_fwd = -thrust * s.pitch.sin();
-        let a_right = thrust * s.roll.sin() * s.pitch.cos();
+        let f = Vec3::new(s.yaw.det_cos(), s.yaw.det_sin(), 0.0);
+        let r = Vec3::new(s.yaw.det_sin(), -s.yaw.det_cos(), 0.0);
+        let a_fwd = -thrust * s.pitch.det_sin();
+        let a_right = thrust * s.roll.det_sin() * s.pitch.det_cos();
         let acc =
             f.scale(a_fwd) + r.scale(a_right) - Vec3::new(s.vel.x, s.vel.y, 0.0).scale(self.drag);
-        let az = thrust * s.pitch.cos() * s.roll.cos() - G - self.drag * s.vel.z;
+        let az = thrust * s.pitch.det_cos() * s.roll.det_cos() - G - self.drag * s.vel.z;
         s.vel = s.vel + Vec3::new(acc.x, acc.y, az).scale(dt);
         s.pos = s.pos + s.vel.scale(dt);
         let ground = (self.floor)(s.pos.x, s.pos.y).unwrap_or(0.0);
@@ -140,7 +141,7 @@ impl PlaneSim {
         let mut s = Self::new(pos, yaw);
         s.speed = speed;
         s.flying = true;
-        s.st.vel = Vec3::new(yaw.cos(), yaw.sin(), 0.0).scale(speed);
+        s.st.vel = Vec3::new(yaw.det_cos(), yaw.det_sin(), 0.0).scale(speed);
         s
     }
 
@@ -165,7 +166,7 @@ impl PlaneSim {
                 0.0
             };
             s.roll = 0.0;
-            let h = Vec3::new(s.yaw.cos(), s.yaw.sin(), 0.0);
+            let h = Vec3::new(s.yaw.det_cos(), s.yaw.det_sin(), 0.0);
             s.vel = h.scale(self.speed);
             s.pos = s.pos + s.vel.scale(dt);
             let g2 = (self.floor)(s.pos.x, s.pos.y).unwrap_or(0.0);
@@ -189,14 +190,14 @@ impl PlaneSim {
             self.v_cruise + thr * (self.v_cruise - self.v_min)
         };
         self.speed =
-            (self.speed + ((v_tgt - self.speed) / 3.0 - G * s.pitch.sin() * 0.5) * dt).max(5.0);
+            (self.speed + ((v_tgt - self.speed) / 3.0 - G * s.pitch.det_sin() * 0.5) * dt).max(5.0);
         if self.speed < self.v_stall_model {
             // Stalled: the nose drops.
             s.pitch = (s.pitch - 0.6 * dt).max(-0.8);
         }
-        s.yaw = wrap_pi(s.yaw - G * s.roll.tan() / self.speed.max(10.0) * dt);
-        let h = Vec3::new(s.yaw.cos(), s.yaw.sin(), 0.0);
-        let (cg, sg) = (s.pitch.cos(), s.pitch.sin());
+        s.yaw = wrap_pi(s.yaw - G * s.roll.det_tan() / self.speed.max(10.0) * dt);
+        let h = Vec3::new(s.yaw.det_cos(), s.yaw.det_sin(), 0.0);
+        let (cg, sg) = (s.pitch.det_cos(), s.pitch.det_sin());
         s.vel = Vec3::new(
             h.x * cg * self.speed,
             h.y * cg * self.speed,
@@ -249,7 +250,7 @@ impl BoatSim {
         self.speed = self.speed.clamp(-4.0, 16.0);
         let turn = (self.speed.abs() / 5.0).min(1.0) * self.speed.signum();
         s.yaw = wrap_pi(s.yaw - a.steer * 0.6 * turn * dt);
-        let h = Vec3::new(s.yaw.cos(), s.yaw.sin(), 0.0);
+        let h = Vec3::new(s.yaw.det_cos(), s.yaw.det_sin(), 0.0);
         let mut next = s.pos + h.scale(self.speed * dt);
         match self.shore {
             Shore::None => {}

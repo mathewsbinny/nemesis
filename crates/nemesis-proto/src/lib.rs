@@ -1,6 +1,7 @@
 //! `nemesis-proto`: Engine-agnostic, versioned data contracts, canonical math primitives,
 //! and binary replay codecs shared across Nemesis crates and external host adapters.
 
+pub mod fmath;
 pub mod ids;
 pub mod math;
 pub mod protocol;
