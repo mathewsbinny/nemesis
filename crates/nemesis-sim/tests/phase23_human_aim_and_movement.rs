@@ -12,6 +12,7 @@ use nemesis_ai::{
     TelemetryMask,
 };
 use nemesis_core::{NemesisRuntime, RuntimeConfig};
+use nemesis_proto::fmath::DetMath;
 use nemesis_proto::{
     Aabb, ActionFlags, AgentCommand, AgentId, EntityStateFlags, FactionId, LocomotionDomain, Tick,
     Vec3, WorldSeed,
@@ -86,7 +87,7 @@ fn run(
 
 fn angle(a: Vec3, b: Vec3) -> f32 {
     let (a, b) = (a.normalize_or_zero(), b.normalize_or_zero());
-    a.dot(b).clamp(-1.0, 1.0).acos()
+    a.dot(b).clamp(-1.0, 1.0).det_acos()
 }
 
 #[test]
