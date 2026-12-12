@@ -1,4 +1,4 @@
-//! Anti-mobbing and the navigation cost overlay (round CW12; the design is causeway's docs/03-techniques.md
+//! Anti-mobbing and the navigation cost overlay (round CW12; the design is causeway's docs/explanation/techniques.md
 //! 3.10.1): bots must not mob together on one street.
 //!
 //! - **Objective slots** ([`ObjectiveSlots`]): each squad heading for an objective takes the next approach slot
