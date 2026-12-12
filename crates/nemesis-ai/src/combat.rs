@@ -229,6 +229,9 @@ pub const ZOOM_SETTLE_S: f32 = 0.3;
 pub const LIMITED_AMMO_FIRE_M: f32 = 75.0;
 /// Seconds without an enemy in sight before a bot tops up a part-empty magazine (round BOT-40).
 pub const QUIET_RELOAD_S: f32 = 2.0;
+/// Within this of its goal (plan, metres) a route's own posture applies: a suppress order's fire position or a
+/// hold is held crouched (FIX-T6-BOTS).
+pub const ROUTE_POSTURE_M: f32 = 3.0;
 
 /// An agent's navigation state when a `NavWorld` is attached (tests, telemetry, the decision layers that build
 /// on it: vehicle choice, fire support).
@@ -3048,6 +3051,20 @@ impl AgentController for TacticalAgentManager {
             if let Some((centre, radius)) = st.legs.take_block_request() {
                 self.area_blocks
                     .block_area(centre, radius, u64::from(st.legs.tuning.block_ticks));
+            }
+            // The route's own posture at its end (FIX-T6-BOTS): a suppress order's fire position and a hold are held
+            // crouched, as without a navigation world. The leg executor never took the intent's crouch, so with one
+            // every bot suppressing from its position stood (LIVE-TRAIN-6 MP_005: crouch share 0.014; half the
+            // Suppress samples barely moved in 10 s, standing).
+            if crouch
+                && cover_order.is_none()
+                && support_goal.is_none()
+                && use_step.is_none()
+                && target_goal.is_some_and(|g| {
+                    Vec3::new(g.x - my_pos.x, g.y - my_pos.y, 0.0).length() <= ROUTE_POSTURE_M
+                })
+            {
+                intents.locomotion.crouch = true;
             }
             // At the cover spot (round BOT-44): step into it or out to peek, crouch behind half cover, heal.
             if let Some(o) = cover_order {
