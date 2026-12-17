@@ -525,7 +525,10 @@ impl LegExecutor {
                 self.vehicle_hint.map(|v| vec![v])
             },
         };
-        match nav.plan(&req, overlay) {
+        let prof_plan = nemesis_core::prof::scope(nemesis_core::prof::Phase::NavPlan);
+        let planned = nav.plan(&req, overlay);
+        drop(prof_plan);
+        match planned {
             Ok(p) => {
                 self.plan = Some(p);
                 self.abandon_ride = false;
@@ -562,8 +565,14 @@ impl LegExecutor {
         }
         let id = plan.id;
         let needs_refine = plan.legs.get(self.leg).is_some_and(|l| !l.refined);
-        if needs_refine
-            && let Some(leg) = nav.refine_leg(id, self.leg, Some(a.pos))
+        let prof_refine = nemesis_core::prof::scope(nemesis_core::prof::Phase::NavRefine);
+        let refined = if needs_refine {
+            nav.refine_leg(id, self.leg, Some(a.pos))
+        } else {
+            None
+        };
+        drop(prof_refine);
+        if let Some(leg) = refined
             && let Some(p) = self.plan.as_mut()
             && let Some(slot) = p.legs.get_mut(self.leg)
         {
@@ -687,7 +696,10 @@ impl LegExecutor {
             && let Some(p) = self.plan.as_ref()
             && self.phase != LegPhase::Arrived
             && (now.0 - self.planned_at.0).is_multiple_of(u64::from(self.tuning.check_every.max(1)))
-            && nav.check_plan(p.id, a.entity, now).is_err()
+            && {
+                let _prof_check = nemesis_core::prof::scope(nemesis_core::prof::Phase::NavCheck);
+                nav.check_plan(p.id, a.entity, now).is_err()
+            }
         {
             want = true;
             self.stats.replans_check += 1;

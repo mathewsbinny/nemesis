@@ -13,3 +13,7 @@ nemesis-nav = { path = "../nemesis-nav" }
 
 [lints]
 workspace = true
+
+[features]
+# Phase timers for benchmarks (nemesis_core::prof); off in every game build.
+prof = ["nemesis-core/prof"]

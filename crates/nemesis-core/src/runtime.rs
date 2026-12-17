@@ -182,6 +182,8 @@ impl NemesisRuntime {
         input: &WorldStepInput,
         controller: &mut C,
     ) -> WorldStepOutput {
+        let _step = crate::prof::scope(crate::prof::Phase::Step);
+        let ingest = crate::prof::scope(crate::prof::Phase::Ingest);
         // Phase 1: Ingest authoritative host deltas and spatial proxy updates.
         self.tick = input.tick;
         self.ingest(input);
@@ -191,6 +193,7 @@ impl NemesisRuntime {
 
         // Phase 3: Budgeted multi-rate scheduling (selects which agents get expensive replans this tick).
         let budgeted_batch = self.replan_scheduler.next_batch(self.tick);
+        drop(ingest);
 
         // Phase 4 & 5: Decision & Motor command generation in deterministic AgentId order.
         let mut commands = Vec::with_capacity(self.agents.len());
@@ -201,7 +204,10 @@ impl NemesisRuntime {
             spatial: &self.spatial,
             events: &self.last_events,
         };
-        controller.begin_tick(&world_view);
+        {
+            let _command = crate::prof::scope(crate::prof::Phase::Command);
+            controller.begin_tick(&world_view);
+        }
 
         for record in self.agents.iter_mut() {
             if record.state != AgentLifecycleState::Active {
@@ -217,13 +223,17 @@ impl NemesisRuntime {
                 command_node: record.command_node,
                 rng: record.rng.clone(),
             };
+            let decide = crate::prof::scope(crate::prof::Phase::Decide);
             let cmd = controller.decide(&snapshot_record, &mut rng_clone, &world_view, is_budgeted);
+            drop(decide);
             record.rng = rng_clone;
             commands.push(cmd);
         }
 
         // Phase 6: Deterministic state hash & optional replay recording.
+        let hash = crate::prof::scope(crate::prof::Phase::Hash);
         let state_hash = self.compute_state_hash(&commands);
+        drop(hash);
 
         if self.config.record_replay {
             self.replay_frames.push(ReplayFrame {

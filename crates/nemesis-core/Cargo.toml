@@ -11,3 +11,7 @@ nemesis-proto = { path = "../nemesis-proto" }
 
 [lints]
 workspace = true
+
+[features]
+# Phase timers for benchmarks (nemesis_core::prof); off in every game build.
+prof = []
