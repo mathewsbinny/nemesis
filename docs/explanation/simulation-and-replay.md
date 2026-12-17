@@ -4,7 +4,7 @@ type: explanation
 audience: developer
 status: current
 owner: sim
-last-reviewed: 2026-12-12
+last-reviewed: 2026-12-17
 ---
 # Simulation and replay
 
@@ -19,6 +19,31 @@ be replayed from its inputs alone. This page explains how that works and why it 
   and blocked by obstacles, aim, and simple hit-scan fire with a cooldown;
 - `ScheduledTrigger`s change the world at a given tick (an obstacle removed, an event raised), so a test can break a
   bridge or fire a shot at a set time.
+
+By default the arena is a flat box with that fixed fire model (45 m hit-scan in an 18 degree cone, 20 damage a hit),
+which every scenario recorded before round SIM-1 still uses. Three models, each chosen when the arena is built, make
+it closer to a game:
+- **Terrain** (`with_terrain`, `terrain.rs`): a host's `Terrain` answers the ground height under a point, whether a
+  line is clear of the ground and of solid cover, and which ground cover conceals soldiers. Foot entities stand on
+  the ground; a move onto a point without ground, or up a step taller than the terrain allows, is refused. Lines of
+  fire are tested against the terrain as well as the obstacles. `HeightGrid` is the synthetic terrain (heights on a
+  grid, cells without ground, boxes of cover); a real level's host implements the trait over its own mesh.
+- **Ballistic fire** (`with_combat(CombatModel::Ballistic(..))`, `combat.rs`): each entity carries a weapon (damage
+  falloff, rate of fire, magazine and reload, hip and aimed spread, bloom). A round leaves along the aim, thrown off
+  by the spread from a seeded stream, and hits only if it passes through the target's body as its stance shows it,
+  on a clear line. So the chance to hit falls with range, aim error, stance and cover. A miss cracks past the soldier
+  it was fired at (a sound there), which suppresses the soldiers near it.
+- **Body kinematics** (`with_body`): the arena follows the agents' crouch, prone and sprint inputs after each
+  stance's transition time, reports the stance reached (not the one asked for) in the flags, caps speed by stance,
+  and sets `FIRING` for a moment after a round.
+
+The arena counts each entity's rounds, hits, misses, near misses, kills, deaths, reloads, stance ticks and distance
+(`AgentMetrics`) and records every kill, in every model; the counters are never part of the agents' input.
+
+`rules.rs` holds the game's side of a match for scripted hosts, one implementation shared by every scenario and by
+other hosts' simulations: Conquest (capture bars, ticket bleed), Rush (stages, the arm and defuse use test, the fuse,
+attacker tickets), Squad Deathmatch (scores to a target) and respawns. `MatchRules::step` reads the arena's kills and
+the agents' commands after each step, and `publish` tells the agents what every player's HUD shows.
 
 `run_scenario` (`scenario.rs`) runs an arena and a runtime together for a number of ticks, checks every command for
 non-finite values, and returns each tick's state hash and, on request, the replay.
@@ -45,7 +70,7 @@ and debugged without the game installed. The format is in the [protocol referenc
 |---|---|---|
 | unit | each crate's `#[cfg(test)]` modules | A* finds the shortest path; belief confidence decays; utility hysteresis holds |
 | wire contract | `crates/nemesis-proto/tests/wire_contract.rs`, `crates/nemesis-nav/tests/wire_contract.rs` | every flag value, replay header and a whole-stream hash are pinned |
-| scenarios | `crates/nemesis-sim/tests/phase*.rs` | duels, fix and flank, combined arms, learning, game squads, vehicle use, concealment, the commander, sight, fire discipline |
+| scenarios | `crates/nemesis-sim/tests/phase*.rs` | duels, fix and flank, combined arms, learning, game squads, vehicle use, concealment, the commander, sight, fire discipline, a Conquest match on a terrain with ballistic fire and respawns |
 | determinism | `crates/nemesis-sim/tests/determinism.rs` | two runs with one seed give identical hashes; another seed differs; a replay reproduces every tick |
 | scale | `crates/nemesis-sim/tests/phase6_scale.rs` | 500 and 1,000 agents; parallel and single-threaded hashes match |
 | navigation contract | `nemesis_nav::conformance` | rules every `NavWorld` implementation must pass |

@@ -33,6 +33,8 @@ and `i686`. What each behaviour layer will do is specified in the
 - **Commander:** force-ratio allocation, the reserve, regroup, mode state and postures (`phase16_commander.rs`).
 - **Fire discipline:** eye-to-body aim lines, raised sights, the game's magazine (`phase18_fire_discipline.rs`).
 - **Protocol 0.4:** the action flags `FIRE_COUNTERMEASURE`, `GEAR_UP` and `MELEE`.
+- **Simulator as a game stand-in (round SIM-1):** the `Terrain` hook, ballistic fire, stance and sprint kinematics,
+  per-entity counters and the shared Conquest / Rush / Squad Deathmatch rules (`phase28_sim_world.rs`).
 
 ## Not planned until a host needs it
 - An out-of-process transport (`nemesis-ipc`: shared memory or sockets).
