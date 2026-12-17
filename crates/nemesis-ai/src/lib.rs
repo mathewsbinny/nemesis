@@ -18,6 +18,7 @@ pub mod hunt;
 pub mod influence;
 pub mod learning;
 pub mod legs;
+pub mod mines;
 pub mod mode_profile;
 pub mod motor;
 pub mod moves;
@@ -83,6 +84,7 @@ pub use learning::{
     TacticalPlay,
 };
 pub use legs::{LegAgent, LegExecutor, LegPhase, LegStats, LegStatus, LegTuning, vehicle_axes};
+pub use mines::{MineLayer, MineStep, MineView, RouteMemory, RouteSpot};
 pub use mode_profile::{
     AgentBand, InfoRules, ModeFamily, ModePhase, ModeProfile, ModeSide, mode_era, mode_phase,
     mode_profile, mode_side,
@@ -119,8 +121,8 @@ pub use strategic::{
     unit_from_graph,
 };
 pub use target_domain::{
-    ARMOUR_COVER_M, Arm, ArmProfile, KitArms, MIN_USEFUL_STRENGTH, SLOT_LAUNCHER, Strengths,
-    TargetChoice, TargetClass, target_weight,
+    ARMOUR_COVER_M, AT_MINE, Arm, ArmProfile, AtMineData, KitArms, MIN_USEFUL_STRENGTH,
+    SLOT_AT_MINE, SLOT_LAUNCHER, SeatArms, Strengths, TargetChoice, TargetClass, target_weight,
 };
 pub use telemetry::{
     AgentTraceEvent, DebugDrawBuffer, DebugLine, DebugSphere, TelemetryLog, TelemetryMask,

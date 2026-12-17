@@ -198,11 +198,29 @@ human in that seat.
   - armour he cannot hurt, in sight within 120 m, is watched (still the intent's target, still spotted) but never
     shot at: cover from it scores 0.45 more, and he neither engages nor investigates it; a target he can hurt in
     sight is fought instead;
-  - a seated agent fights with its seat's gun as before (no class rule);
   - `target_choice` reports each agent's target, class and weapon;
   - tests: `target_domain.rs` unit tests and `nemesis-sim` phase26 (a rifleman holds small-arms fire on a tank at
     50 m and takes cover; an engineer fires his launcher at it; both shoot infantry with their primary; a crewman who
     gets out is a rifle target on the next tick; an exposed gunner is infantry).
+- **Built — the rest of the weapon-against-target rules (round BOT-TARGET-DOMAIN-2; `target_domain.rs`,
+  `mines.rs`).**
+  - The Assault kit (`Rifleman`) carries the 40 mm grenade launcher in the same slot (DICE `DE33A1A1`: 2 / 4 / 1 /
+    0.15, 12 - 75 m): asked for and fired at light armour in its range (4 beats the rifle's 1.5), never at a tank (1).
+  - The host may hand each agent's own kit data (`set_kit_arms`: each slot's `SoldierWeaponData.AIData`); without
+    it the role's kit stands in.
+  - A seated agent on the ground or the water with its seat's guns from the host (`set_seat_arms`: each gun's
+    `WeaponComponentData.AIData`, the strongest per trigger) picks its target and gun as a soldier on foot does: the
+    gun of use fires on its own trigger (`EiaFire` = `FIRE_PRIMARY`, `EiaAltFire` = `FIRE_SECONDARY`): a tank's
+    coaxial gun (10 against infantry) at soldiers, its main gun (10 against armour) at a tank; a gun of no use (a
+    Humvee's HMG, 1 against a tank) holds fire. Aircraft keep their pilots' rules. Without seat arms, as before.
+  - An engineer with AT mines (`set_mine_rounds`) lays them where his team saw enemy ground vehicles drive at DICE's
+    `MinSpeedForMineActivation` (5 m/s) or faster: two sightings of a 6 m cell make a route (ours); with nothing in
+    sight, no support task or objective, he walks to the most used route within 80 m (ours), not within DICE's
+    8 m blast radius of a spot his team mined, crouches 2 m short of it (DICE's 5 m/s throw), asks for the mines
+    (`desired_slot` `SLOT_AT_MINE` = 6) and throws a stack of three across the track (ours) after DICE's 0.5 s draw,
+    at most DICE's `MaxCount` 6 down. DICE's own AI lays no mines (the mine's AIData is all zero), so the where is
+    ours and the what is DICE's.
+  - tests: `target_domain.rs` and `mines.rs` unit tests and `nemesis-sim` phase27.
 - **Planned — attack tokens.** Only a few agents fully commit to shooting one target at a time; the rest
   reposition, suppress or flank; a missed first shot gives away the shooter's direction. Acceptance: a human's
   time-to-death stays within the range seen in human-versus-human play.

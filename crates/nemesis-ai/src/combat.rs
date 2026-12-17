@@ -40,6 +40,7 @@ use crate::hunt::{HuntConfig, HuntInput, SearchPoint, plan_hunt, record_visits};
 use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
 use crate::legs::{LegAgent, LegExecutor, LegPhase, LegStats};
+use crate::mines::{MineLayer, MineStep, MineView, RouteMemory};
 use crate::mode_profile::{ModeProfile, mode_profile};
 use crate::motor::{
     AgentPerformanceProfile, AimInput, AimStats, Aimer, BODY_AIM_HEIGHT_M, EYE_HEIGHT_M,
@@ -64,7 +65,7 @@ use crate::strategic::{
 };
 use crate::target_domain::{
     ARMOUR_COVER_BONUS, ARMOUR_COVER_M, Arm, KitArms, LAUNCHER_DRAW_S, LAUNCHER_REFIRE_S,
-    SLOT_LAUNCHER, TargetChoice, TargetClass, target_weight,
+    SLOT_AT_MINE, SLOT_LAUNCHER, SeatArms, TargetChoice, TargetClass, target_weight,
 };
 use crate::telemetry::{AgentTraceEvent, DebugDrawBuffer, TelemetryLog, TelemetryMask};
 use crate::vehicle_use::{
@@ -240,6 +241,10 @@ struct PerAgentState {
     launcher_since: Option<Tick>,
     /// No rocket before this tick (reloading).
     launcher_next: Tick,
+    /// Laying AT mines on enemy vehicle routes (round BOT-TARGET-DOMAIN-2).
+    mines: MineLayer,
+    /// The host's last count of this soldier's mines (a rise is a refill: a new life or an ammo box).
+    mines_seen: Option<u32>,
 }
 
 impl PerAgentState {
@@ -267,6 +272,8 @@ impl PerAgentState {
             seen_class: BTreeMap::new(),
             launcher_since: None,
             launcher_next: Tick(0),
+            mines: MineLayer::default(),
+            mines_seen: None,
         }
     }
 }
@@ -388,6 +395,14 @@ pub struct TacticalAgentManager {
     seat_classes: BTreeMap<EntityId, TargetClass>,
     /// Rockets each agent's launcher has left (the host's reading; none: the kit's, assumed loaded).
     launcher_rounds: BTreeMap<u32, u32>,
+    /// Each agent's kit weapons as the host read their DICE data (round BOT-TARGET-DOMAIN-2; none: the role's kit).
+    kit_arms: BTreeMap<u32, KitArms>,
+    /// Each seated agent's seat guns as the host read their DICE data (round BOT-TARGET-DOMAIN-2).
+    seat_arms: BTreeMap<u32, SeatArms>,
+    /// AT mines each agent's kit has left (the host's reading; none: no mines).
+    mine_rounds: BTreeMap<u32, u32>,
+    /// Where each team saw enemy vehicles drive (round BOT-TARGET-DOMAIN-2).
+    routes: BTreeMap<FactionId, RouteMemory>,
     /// Each agent's target choice this tick (round BOT-TARGET-DOMAIN).
     target_choices: BTreeMap<AgentId, TargetChoice>,
     /// Each seated agent's craft (round BOT-15): the vehicle's attitude, velocity and seats from the host.
@@ -496,6 +511,10 @@ impl TacticalAgentManager {
             seat_guns: std::collections::BTreeSet::new(),
             seat_classes: BTreeMap::new(),
             launcher_rounds: BTreeMap::new(),
+            kit_arms: BTreeMap::new(),
+            seat_arms: BTreeMap::new(),
+            mine_rounds: BTreeMap::new(),
+            routes: BTreeMap::new(),
             target_choices: BTreeMap::new(),
             crafts: BTreeMap::new(),
             pilots: BTreeMap::new(),
@@ -670,6 +689,61 @@ impl TacticalAgentManager {
                 self.launcher_rounds.remove(&agent_index);
             }
         }
+    }
+
+    /// An agent's kit weapons as the host read their DICE data (round BOT-TARGET-DOMAIN-2: each slot's
+    /// `SoldierWeaponData.AIData`); `None`: the role's kit ([`KitArms::for_role`]).
+    pub fn set_kit_arms(&mut self, agent_index: u32, arms: Option<KitArms>) {
+        match arms {
+            Some(a) => {
+                self.kit_arms.insert(agent_index, a);
+            }
+            None => {
+                self.kit_arms.remove(&agent_index);
+            }
+        }
+    }
+
+    /// A seated agent's seat guns as the host read their DICE data (round BOT-TARGET-DOMAIN-2:
+    /// `WeaponComponentData.AIData`, by trigger). With them the agent picks its target and gun by DICE's strengths
+    /// ([`SeatArms::arm_for`]) and fires the gun of use on its own trigger; without (`None`, unread) it fires as
+    /// before. The host clears it when the agent leaves the seat.
+    pub fn set_seat_arms(&mut self, agent_index: u32, arms: Option<SeatArms>) {
+        match arms {
+            Some(a) => {
+                self.seat_arms.insert(agent_index, a);
+            }
+            None => {
+                self.seat_arms.remove(&agent_index);
+            }
+        }
+    }
+
+    /// AT mines an agent's kit has left (round BOT-TARGET-DOMAIN-2; `None`: none, or not on foot). An engineer with
+    /// mines and nothing in sight lays them on the routes his team saw enemy vehicles drive (`crate::mines`).
+    pub fn set_mine_rounds(&mut self, agent_index: u32, rounds: Option<u32>) {
+        match rounds {
+            Some(n) => {
+                self.mine_rounds.insert(agent_index, n);
+            }
+            None => {
+                self.mine_rounds.remove(&agent_index);
+            }
+        }
+    }
+
+    /// Route cells a team has seen enemy vehicles use (tests, telemetry).
+    #[must_use]
+    pub fn route_cells(&self, faction: FactionId) -> usize {
+        self.routes
+            .get(&faction)
+            .map_or(0, RouteMemory::route_cells)
+    }
+
+    /// AT mines an agent has laid in all (tests, telemetry).
+    #[must_use]
+    pub fn mines_laid(&self, agent: AgentId) -> u32 {
+        self.agents.get(&agent).map_or(0, |s| s.mines.laid)
     }
 
     /// An agent's target choice on its last decision (round BOT-TARGET-DOMAIN): what it fights or watches, its
@@ -2074,6 +2148,26 @@ impl AgentController for TacticalAgentManager {
         );
         // The mode's behaviour band and information rules for this bot's team (round BOT-34).
         let mode_band = self.mode_profile(my_faction);
+        // Route spots teammates are mining (round BOT-TARGET-DOMAIN-2): one engineer per spot.
+        let mine_taken: Vec<Vec3> = if self
+            .mine_rounds
+            .get(&agent.agent_id.index())
+            .is_some_and(|&n| n > 0)
+        {
+            self.agents
+                .iter()
+                .filter(|(a, _)| {
+                    **a != agent.agent_id
+                        && self
+                            .agent_positions
+                            .get(a)
+                            .is_some_and(|p| p.2 == my_faction)
+                })
+                .filter_map(|(_, s)| s.mines.spot().map(|sp| sp.pos))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let st = self.agents.entry(agent.agent_id).or_insert_with(|| {
             PerAgentState::new(
                 default_obj,
@@ -2199,7 +2293,46 @@ impl AgentController for TacticalAgentManager {
         let mut fight_arm = Some(Arm::Primary);
         let mut armour_threat = false;
         let mut primary_class = TargetClass::Infantry;
-        let primary = if on_foot_kit {
+        // Mine traffic (round BOT-TARGET-DOMAIN-2): an enemy ground vehicle seen driving is remembered by the team
+        // where it drove (crate::mines), whoever saw it.
+        {
+            let routes = self.routes.entry(my_faction).or_default();
+            for c in st.belief.contacts().filter(|c| c.currently_visible) {
+                let ground = world.components.domains.get(c.entity_id).is_some_and(|d| {
+                    matches!(
+                        d,
+                        LocomotionDomain::Wheeled
+                            | LocomotionDomain::Tracked
+                            | LocomotionDomain::Amphibious
+                    )
+                });
+                if ground {
+                    routes.observe(
+                        c.entity_id,
+                        c.last_known_pos,
+                        c.last_known_vel,
+                        self.clock_s,
+                    );
+                }
+            }
+        }
+        // A seat's own guns as the host read them (round BOT-TARGET-DOMAIN-2): a seated agent on the ground or the
+        // water picks its target and its gun by them as a soldier on foot does by his kit. Aircraft keep their
+        // pilots' own target rules (crate::flight).
+        let seat_arms = (!on_foot_kit
+            && world
+                .components
+                .flags
+                .get(agent.entity_id)
+                .is_some_and(|f| f.contains(EntityStateFlags::IN_VEHICLE))
+            && !matches!(
+                domain,
+                LocomotionDomain::RotaryAir | LocomotionDomain::FixedWingAir
+            ))
+        .then(|| self.seat_arms.get(&agent.agent_id.index()).copied())
+        .flatten()
+        .filter(SeatArms::armed);
+        let primary = if on_foot_kit || seat_arms.is_some() {
             // A contact's class is read while it is seen, even only noticed (a tank's shape is seen before the
             // soldier is sure of it), and remembered while it is not (never omniscient). A contact never seen
             // (heard, called out) counts as infantry.
@@ -2215,17 +2348,26 @@ impl AgentController for TacticalAgentManager {
             }
             let belief = &st.belief;
             st.seen_class.retain(|e, _| belief.knows(*e));
-            let kit = KitArms::for_role(role);
+            // The kit's own DICE data as the host read it, else the role's kit.
+            let kit = self
+                .kit_arms
+                .get(&agent.agent_id.index())
+                .copied()
+                .unwrap_or_else(|| KitArms::for_role(role));
             let launcher_ready = self
                 .launcher_rounds
                 .get(&agent.agent_id.index())
                 .is_none_or(|&n| n > 0);
+            let arm_for = |class: TargetClass, dist: f32| match seat_arms {
+                Some(s) => s.arm_for(class, dist),
+                None => kit.arm_for(class, dist, launcher_ready),
+            };
             let mut best: Option<(crate::perception::ContactRecord, TargetClass, Arm, f32)> = None;
             let mut armour: Option<(crate::perception::ContactRecord, TargetClass)> = None;
             for c in st.belief.contacts() {
                 let class = st.seen_class.get(&c.entity_id).copied().unwrap_or_default();
                 let dist = my_pos.distance(c.last_known_pos);
-                match kit.arm_for(class, dist, launcher_ready) {
+                match arm_for(class, dist) {
                     Some((arm, strength)) => {
                         let score = c.threat_score * target_weight(class, strength);
                         let better = best.is_none_or(|b| {
@@ -2253,10 +2395,10 @@ impl AgentController for TacticalAgentManager {
                     primary_class = b.1;
                     Some(b.0)
                 }
-                // Armour it cannot hurt in sight: it holds fire and takes cover from it.
+                // Armour it cannot hurt in sight: it holds fire and, on foot, takes cover from it.
                 (_, Some(a)) => {
                     fight_arm = None;
-                    armour_threat = true;
+                    armour_threat = on_foot_kit;
                     primary_class = a.1;
                     Some(a.0)
                 }
@@ -2782,6 +2924,11 @@ impl AgentController for TacticalAgentManager {
                     intents.engagement.fire_primary = true;
                     st.aimer.note_shot(st.weapon.recoil_kick_rad);
                 }
+                // A seat's gun on EiaAltFire (round BOT-TARGET-DOMAIN-2): its own trigger.
+                Some(Arm::Secondary) if can_fire && in_range && st.weapon.try_fire() => {
+                    intents.engagement.fire_secondary = true;
+                    st.aimer.note_shot(st.weapon.recoil_kick_rad);
+                }
                 Some(Arm::Launcher)
                     if can_fire && launcher_up && world.tick >= st.launcher_next =>
                 {
@@ -2920,6 +3067,61 @@ impl AgentController for TacticalAgentManager {
             None => target_goal,
         };
 
+        // AT mines on the routes the team saw enemy vehicles drive (round BOT-TARGET-DOMAIN-2, crate::mines): an
+        // engineer with mines, on foot, with nothing in sight and nothing else to do, walks to the most used route
+        // near him and lays a stack across it. Lowest of the kit tasks: support, requests and objectives first.
+        let mine_step = {
+            let idx = agent.agent_id.index();
+            let left = self.mine_rounds.get(&idx).copied();
+            if let (Some(n), Some(prev)) = (left, st.mines_seen)
+                && n > prev
+            {
+                st.mines.reset_life();
+            }
+            st.mines_seen = left;
+            if world.tick.0.is_multiple_of(30)
+                && let Some(r) = self.routes.get_mut(&my_faction)
+            {
+                r.expire(self.clock_s);
+            }
+            let engineer = matches!(role, AgentRole::Engineer | AgentRole::AntiArmor);
+            match left.filter(|_| engineer) {
+                Some(n) => {
+                    let view = MineView {
+                        now_s: self.clock_s,
+                        pos: my_pos,
+                        mines_left: n,
+                        free: on_foot_now
+                            && support_goal.is_none()
+                            && use_step.is_none()
+                            && !primary.is_some_and(|p| p.currently_visible)
+                            && health_ratio > 0.35,
+                    };
+                    let routes = self.routes.get(&my_faction);
+                    let taken = &mine_taken;
+                    let (step, laid) = st.mines.step(&view, || {
+                        routes.and_then(|r| r.best_spot(my_pos, taken, |_| true))
+                    });
+                    if let Some(p) = laid {
+                        if let Some(n) = self.mine_rounds.get_mut(&idx) {
+                            *n = n.saturating_sub(1);
+                        }
+                        self.routes
+                            .entry(my_faction)
+                            .or_default()
+                            .note_mined(p, self.clock_s);
+                    }
+                    step
+                }
+                None => None,
+            }
+        };
+        let target_goal = match mine_step {
+            Some(MineStep::Approach(p)) => Some(p),
+            Some(MineStep::Lay { .. }) => None,
+            None => target_goal,
+        };
+
         let my_flags = world
             .components
             .flags
@@ -2933,6 +3135,7 @@ impl AgentController for TacticalAgentManager {
             let mut nav_goal = target_goal;
             let routine = support_goal.is_none()
                 && use_step.is_none()
+                && mine_step.is_none()
                 && matches!(
                     chosen_intent,
                     TacticalIntent::MoveToObjective
@@ -3092,7 +3295,8 @@ impl AgentController for TacticalAgentManager {
                 free: !in_vehicle
                     && claimed_goal.is_none()
                     && !walking_to_seat
-                    && use_step.is_none(),
+                    && use_step.is_none()
+                    && mine_step.is_none(),
             };
             match self.emplacements.step(&seeker, self.clock_s) {
                 Some(GunStep::Approach(p)) => nav_goal = Some(p),
@@ -3320,6 +3524,7 @@ impl AgentController for TacticalAgentManager {
                 && cover_order.is_none()
                 && support_goal.is_none()
                 && use_step.is_none()
+                && mine_step.is_none()
                 && target_goal.is_some_and(|g| {
                     Vec3::new(g.x - my_pos.x, g.y - my_pos.y, 0.0).length() <= ROUTE_POSTURE_M
                 })
@@ -3340,6 +3545,7 @@ impl AgentController for TacticalAgentManager {
                 intents.locomotion.sprint = false;
                 if !o.allow_fire {
                     intents.engagement.fire_primary = false;
+                    intents.engagement.fire_secondary = false;
                     intents.engagement.zoom = false;
                 }
                 if o.heal {
@@ -3353,6 +3559,7 @@ impl AgentController for TacticalAgentManager {
                 Some(po) => {
                     if armed_seat && !po.aligned {
                         intents.engagement.fire_primary = false;
+                        intents.engagement.fire_secondary = false;
                     }
                     let flips = st.legs.pilot().map_or(0, |p| p.stats.sign_flips);
                     self.pilots.insert(agent.entity_id, (po, flips));
@@ -3444,7 +3651,8 @@ impl AgentController for TacticalAgentManager {
             && !in_vehicle
             && !nav_hold
             && !st.legs.recovering(world.tick);
-        let foot_free = on_foot_free && support_goal.is_none() && use_step.is_none();
+        let foot_free =
+            on_foot_free && support_goal.is_none() && use_step.is_none() && mine_step.is_none();
         let visible_threat = primary.filter(|p| p.currently_visible);
         let mut fight_moving = false;
         if foot_free && chosen_intent == TacticalIntent::EngageThreat && cover_order.is_none() {
@@ -3592,6 +3800,22 @@ impl AgentController for TacticalAgentManager {
             if esc.jump_required {
                 intents.locomotion.jump = true;
             }
+        }
+
+        // Laying a mine (round BOT-TARGET-DOMAIN-2): stop, crouch, mines in hand, face the mine's place and throw
+        // (DICE's throw: 5 m/s forward after the 0.5 s draw).
+        if let Some(MineStep::Lay { at, throw }) = mine_step {
+            intents.locomotion.move_dir = Vec3::ZERO;
+            intents.locomotion.desired_speed = 0.0;
+            intents.locomotion.crouch = true;
+            intents.locomotion.sprint = false;
+            intents.engagement.desired_slot = Some(SLOT_AT_MINE);
+            let eye = my_pos + Vec3::new(0.0, 0.0, EYE_HEIGHT_M[1]);
+            let toward = at - eye;
+            if toward.length_sq() > 1e-6 {
+                intents.aim.aim_dir = st.aimer.look_toward(toward, world.dt_seconds);
+            }
+            intents.engagement.fire_primary = throw;
         }
 
         // Using an objective: stand, face it, hold interact (the game's use test wants 2 m and the objective in
