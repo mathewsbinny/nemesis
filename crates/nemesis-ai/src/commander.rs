@@ -187,6 +187,14 @@ pub struct CommanderConfig {
     /// Added to the score of an enemy-held objective with no reported enemy near it and no threat on the influence
     /// map (back-capping; round BOT-34's Conquest profile). 0 turns it off.
     pub quiet_enemy_bonus: f32,
+    /// Strength kept on each held objective nobody threatens, under every posture (soldiers; round BOT-RUSH-2's
+    /// Rush defenders: every M-COM in play gets a garrison). 0 turns it off (`lead_garrison` still applies under
+    /// HoldLead).
+    pub held_garrison: f32,
+    /// An enemy objective with a charge armed on it (Rush attackers): the units sent there hold this far short of
+    /// it, on their own side, and cover the charge until it goes off, instead of assaulting it (metres; 0 turns it
+    /// off).
+    pub guard_armed_m: f32,
 }
 
 impl Default for CommanderConfig {
@@ -212,6 +220,8 @@ impl Default for CommanderConfig {
             last_stand_s: 60.0,
             unit_default_strength: 4.0,
             quiet_enemy_bonus: 0.0,
+            held_garrison: 0.0,
+            guard_armed_m: 18.0,
         }
     }
 }
@@ -515,9 +525,9 @@ pub fn plan_forces(input: &CommanderInput<'_>, cfg: &CommanderConfig) -> TeamPla
                 let base = (enemy_estimate * cfg.defend_ratio).max(cfg.min_commit);
                 if armed { base * 1.5 } else { base }
             } else if posture == Posture::HoldLead {
-                cfg.lead_garrison
+                cfg.lead_garrison.max(cfg.held_garrison)
             } else {
-                0.0
+                cfg.held_garrison
             }
         } else if z.owner.is_none() {
             (enemy_estimate * attack_ratio).max(cfg.min_commit)
@@ -550,7 +560,7 @@ pub fn plan_forces(input: &CommanderInput<'_>, cfg: &CommanderConfig) -> TeamPla
             Tasking::Assault
         };
         for u in input.units {
-            plan.tasks.push(UnitTask {
+            let mut task = UnitTask {
                 key: u.key,
                 zone: Some(target.zone_id),
                 position: target.position,
@@ -559,7 +569,9 @@ pub fn plan_forces(input: &CommanderInput<'_>, cfg: &CommanderConfig) -> TeamPla
                 acceptable_risk: 0.85,
                 roe: RulesOfEngagement::WeaponsFree,
                 urgent: true,
-            });
+            };
+            guard_armed(&mut task, u, charge(target.zone_id), cfg);
+            plan.tasks.push(task);
             plan.zones[0].committed += u.strength;
         }
         return plan;
@@ -770,6 +782,15 @@ pub fn plan_forces(input: &CommanderInput<'_>, cfg: &CommanderConfig) -> TeamPla
         }
     }
 
+    // 7b. A charge armed on an enemy objective (Rush attackers): its units cover it from short of it.
+    for (ui, t) in tasks.iter_mut().enumerate() {
+        if let Some(t) = t.as_mut()
+            && let Some(zone) = t.zone
+        {
+            guard_armed(t, &input.units[ui], charge(zone), cfg);
+        }
+    }
+
     // 8. Situational order values for the objective tasks.
     let posture_risk = match posture {
         Posture::Cautious => -0.15,
@@ -869,6 +890,26 @@ fn nearest_first_on_ties(ranked: &mut [(ZoneObjective, f32)], units: &[ForceUnit
                 .then_with(|| a.0.zone_id.cmp(&b.0.zone_id))
         });
         i = j;
+    }
+}
+
+/// An assault on an objective with a charge armed on it becomes a hold `cfg.guard_armed_m` short of it, on the
+/// unit's side (round BOT-RUSH-2: the attackers cover their planted charge until it goes off; the defenders must
+/// come to it to defuse it). A unit without a reported position holds on the objective.
+fn guard_armed(task: &mut UnitTask, unit: &ForceUnit, charge: ChargeState, cfg: &CommanderConfig) {
+    if task.tasking != Tasking::Assault || charge != ChargeState::Armed || cfg.guard_armed_m <= 0.0
+    {
+        return;
+    }
+    let obj = task.position;
+    task.tasking = Tasking::Hold;
+    if let Some(p) = unit.position {
+        let away = Vec3::new(p.x - obj.x, p.y - obj.y, 0.0);
+        let d = away.length();
+        if d > 1e-3 {
+            let k = cfg.guard_armed_m.min(d) / d;
+            task.position = Vec3::new(obj.x + away.x * k, obj.y + away.y * k, obj.z);
+        }
     }
 }
 

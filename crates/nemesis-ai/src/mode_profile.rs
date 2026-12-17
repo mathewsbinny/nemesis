@@ -308,9 +308,11 @@ pub fn mode_profile(
                 }
             }
             ModeSide::Defender | ModeSide::Even => {
-                // Fortify each objective, keep a roaming reserve, stay near what must not be armed.
+                // Fortify each objective, keep a roaming reserve, stay near what must not be armed: every M-COM in
+                // play keeps a garrison even before anyone threatens it (round BOT-RUSH-2).
                 c.defend_ratio = 1.5;
                 c.min_commit = 2.0;
+                c.held_garrison = 2.0;
                 c.reserve_share = 0.34;
                 c.min_units_for_reserve = 2;
                 a.cover_bias = 0.1;

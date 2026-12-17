@@ -1,0 +1,4 @@
+# nemesis state-hash ratchet: phase20_rush_stage (tests/ratchet/mod.rs; round BOT-CONTRACT1)
+# One-way: a change fails until re-recorded with NEMESIS_BLESS_REASON="<why>".
+# change: BOT-RUSH-2: first record (a whole Rush stage against the scripted DICE use test)
+windows cba68fa97a502e32

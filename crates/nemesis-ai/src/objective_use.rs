@@ -9,6 +9,13 @@
 //! vehicle) and is given up after [`UseTuning::claim_timeout_s`] (the bot is barred from that point for a while),
 //! so a bot that cannot reach it does not block its team.
 //!
+//! DICE's use test (round BOT-RUSH-2, `ServerInteractionEntity` 0x6A20E0 with 0x6110B0): the soldier must be of the
+//! interaction's team, within its `UseWithinRadius` of the interaction's position, and its flat facing (its
+//! transform's forward axis, yaw only) within `UseWithinAngle` of the flat direction to the point `UseWithinRadius`
+//! ahead of the interaction on the interaction's own forward axis; with `TestIfOccluded` a ray to the interaction
+//! must pass. The host sends those values with each point ([`UsePoint::radius_m`], [`UsePoint::angle_deg`],
+//! [`UsePoint::facing`]); without them the bot faces the point itself and stops at [`UseTuning::use_radius_m`].
+//!
 //! Deterministic: candidates break ties by agent id and zone id.
 
 use std::collections::BTreeMap;
@@ -33,8 +40,52 @@ pub struct UsePoint {
     /// The only team whose soldiers can use it.
     pub team: FactionId,
     pub kind: UseKind,
-    /// Seconds the input must be held.
+    /// Seconds the input must be held (DICE's `HoldToInteractTime`; 0 = a press).
     pub hold_s: f32,
+    /// DICE's `UseWithinRadius`, metres: the soldier must stand within it of `position`. `None`: unknown (the bot
+    /// stops at [`UseTuning::use_radius_m`]).
+    pub radius_m: Option<f32>,
+    /// DICE's `UseWithinAngle`, degrees (for logs and tests; the bot faces the aim point exactly).
+    pub angle_deg: Option<f32>,
+    /// The objective's own forward axis (flat, unit length), from its transform. With it the bot stands behind the
+    /// point on that axis and faces the point `radius_m` ahead on it, as DICE's angle test wants; `None`: it faces
+    /// the point.
+    pub facing: Option<Vec3>,
+}
+
+impl UsePoint {
+    /// A point without DICE's use values (the defaults of [`UseTuning`]).
+    pub fn new(zone: ZoneId, position: Vec3, team: FactionId, kind: UseKind, hold_s: f32) -> Self {
+        Self {
+            zone,
+            position,
+            team,
+            kind,
+            hold_s,
+            radius_m: None,
+            angle_deg: None,
+            facing: None,
+        }
+    }
+
+    /// The flat facing axis when it is usable (its flat length at least 0.3 before normalising).
+    fn flat_facing(&self) -> Option<Vec3> {
+        let f = self.facing?;
+        let flat = Vec3::new(f.x, f.y, 0.0);
+        (flat.length() >= 0.3).then(|| flat.normalize_or_zero())
+    }
+
+    /// The point the user faces: `radius_m` ahead on the facing axis (DICE's angle test), else the point itself.
+    pub fn aim_point(&self) -> Vec3 {
+        match (self.flat_facing(), self.radius_m) {
+            (Some(f), Some(r)) if r > 0.0 => Vec3::new(
+                self.position.x + f.x * r,
+                self.position.y + f.y * r,
+                self.position.z,
+            ),
+            _ => self.position,
+        }
+    }
 }
 
 /// Use settings (metres and seconds).
@@ -57,6 +108,18 @@ pub struct UseTuning {
     pub barred_s: f32,
     /// A visible enemy closer than this is fought first.
     pub threat_close_m: f32,
+    /// With DICE's radius known: the bot stops this far inside it.
+    pub radius_margin_m: f32,
+    /// With the facing axis known: the bot stands this share of the radius behind the point on the axis.
+    pub stand_share: f32,
+    /// The input is held for the hold time plus this; when the point has not changed by then the bot lets go for
+    /// `release_s` and holds again (DICE's hold restarts when the input is let go; a press-only use needs an edge).
+    pub hold_extra_s: f32,
+    pub release_s: f32,
+    /// The look's height over the point (the objective's middle) and the bot's eye height over its feet: the bot
+    /// looks at the objective while it uses it (DICE's test reads only the flat facing).
+    pub aim_height_m: f32,
+    pub eye_height_m: f32,
 }
 
 impl Default for UseTuning {
@@ -71,6 +134,12 @@ impl Default for UseTuning {
             claim_timeout_s: 45.0,
             barred_s: 30.0,
             threat_close_m: 15.0,
+            radius_margin_m: 0.35,
+            stand_share: 0.5,
+            hold_extra_s: 0.5,
+            release_s: 0.3,
+            aim_height_m: 0.8,
+            eye_height_m: 1.6,
         }
     }
 }
@@ -94,8 +163,13 @@ pub struct UseSeeker {
 pub enum UseStep {
     /// Walk to the point.
     Approach(Vec3),
-    /// Stand still, face `toward` (a flat direction) and hold the interact input.
-    Use { zone: ZoneId, toward: Vec3 },
+    /// Stand still, face `toward` (its flat part is the facing DICE's test reads; its height looks at the
+    /// objective) and hold the interact input while `press` (let go briefly between holds).
+    Use {
+        zone: ZoneId,
+        toward: Vec3,
+        press: bool,
+    },
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -106,6 +180,8 @@ struct Claim {
     last_s: f32,
     near_since: Option<f32>,
     using: bool,
+    /// When the current use started (the hold cycle runs from it).
+    use_since: Option<f32>,
 }
 
 /// Counters for logs and tests.
@@ -209,6 +285,7 @@ impl UseBoard {
                         last_s: now_s,
                         near_since: None,
                         using: false,
+                        use_since: None,
                     },
                 );
                 self.stats.claims += 1;
@@ -218,24 +295,66 @@ impl UseBoard {
         let point = *self.points.iter().find(|p| p.zone == zone)?;
         let c = self.claims.get_mut(&zone)?;
         c.last_s = now_s;
+        // Where to stand: behind the point on its facing axis when DICE's values are known, else the point.
+        let (stand, reach) = match (point.flat_facing(), point.radius_m) {
+            (facing, Some(r)) if r > 0.0 => {
+                let dz = s.pos.z - point.position.z;
+                let flat_max = (r * r - dz * dz).max(0.0).sqrt();
+                let reach = (flat_max - t.radius_margin_m).max(0.3);
+                let stand = match facing {
+                    Some(f) => {
+                        let d = (r * t.stand_share).min(reach * 0.8);
+                        Vec3::new(
+                            point.position.x - f.x * d,
+                            point.position.y - f.y * d,
+                            point.position.z,
+                        )
+                    }
+                    None => point.position,
+                };
+                (stand, reach)
+            }
+            _ => (point.position, t.use_radius_m),
+        };
         let d = flat(s.pos, point.position);
-        let near = d <= t.near_m;
+        let near = if point.radius_m.is_some() {
+            d <= t.near_m.min(reach + 0.5)
+        } else {
+            d <= t.near_m
+        };
         if near {
             c.near_since.get_or_insert(now_s);
         } else {
             c.near_since = None;
         }
         let settled = c.near_since.is_some_and(|n| now_s - n >= t.settle_s);
-        if d <= t.use_radius_m || settled {
+        let at_stand = point.flat_facing().is_none() || flat(s.pos, stand) <= 0.5;
+        if (d <= reach && at_stand) || (settled && d <= reach.max(t.near_m)) {
             if !c.using {
                 c.using = true;
                 self.stats.uses_started += 1;
             }
-            let toward = Vec3::new(point.position.x - s.pos.x, point.position.y - s.pos.y, 0.0);
-            return Some(UseStep::Use { zone, toward });
+            let since = *c.use_since.get_or_insert(now_s);
+            let cycle = point.hold_s.max(0.0) + t.hold_extra_s + t.release_s;
+            let phase = (now_s - since).rem_euclid(cycle.max(0.1));
+            let press = phase < cycle - t.release_s;
+            let aim = point.aim_point();
+            let dir = Vec3::new(aim.x - s.pos.x, aim.y - s.pos.y, 0.0).normalize_or_zero();
+            let horizontal = d.max(0.3);
+            let toward = Vec3::new(
+                dir.x * horizontal,
+                dir.y * horizontal,
+                (point.position.z + t.aim_height_m) - (s.pos.z + t.eye_height_m),
+            );
+            return Some(UseStep::Use {
+                zone,
+                toward,
+                press,
+            });
         }
         c.using = false;
-        Some(UseStep::Approach(point.position))
+        c.use_since = None;
+        Some(UseStep::Approach(stand))
     }
 }
 
@@ -248,13 +367,13 @@ mod tests {
     }
 
     fn point(zone: u32, x: f32, team: u16, kind: UseKind) -> UsePoint {
-        UsePoint {
-            zone: ZoneId(zone),
-            position: Vec3::new(x, 0.0, 0.0),
-            team: FactionId(team),
+        UsePoint::new(
+            ZoneId(zone),
+            Vec3::new(x, 0.0, 0.0),
+            FactionId(team),
             kind,
-            hold_s: 2.0,
-        }
+            2.0,
+        )
     }
 
     fn seeker(i: u32, x: f32, team: u16) -> UseSeeker {
@@ -281,9 +400,15 @@ mod tests {
         // A defender never uses an arm point.
         assert_eq!(b.step(&seeker(3, 99.0, 2), 0.0), None);
         match b.step(&seeker(1, 99.0, 1), 0.5) {
-            Some(UseStep::Use { zone, toward }) => {
+            Some(UseStep::Use {
+                zone,
+                toward,
+                press,
+            }) => {
                 assert_eq!(zone, ZoneId(101));
                 assert!(toward.x > 0.0);
+                assert!(press);
+                assert!(toward.z < 0.0, "it looks down at the objective");
             }
             other => panic!("{other:?}"),
         }
@@ -355,5 +480,84 @@ mod tests {
         far.objective = Some(Vec3::new(-200.0, 0.0, 0.0));
         b.set_points(&[point(102, 100.0, 1, UseKind::Arm)]);
         assert_eq!(b.step(&far, 4.0), None);
+    }
+
+    /// DICE's values (round BOT-RUSH-2): the bot stands behind the point on its facing axis, inside the radius,
+    /// and faces the point the radius ahead on the axis (0x6110B0's angle test), whichever side it came from.
+    #[test]
+    fn with_dice_values_the_bot_stands_on_the_axis_and_faces_along_it() {
+        let mut b = UseBoard::new();
+        let mut p = UsePoint::new(
+            ZoneId(101),
+            Vec3::new(100.0, 0.0, 0.0),
+            FactionId(1),
+            UseKind::Arm,
+            2.0,
+        );
+        p.radius_m = Some(2.0);
+        p.angle_deg = Some(30.0);
+        // The M-COM's axis points along +y.
+        p.facing = Some(Vec3::new(0.0, 2.0, 0.3));
+        assert_eq!(p.aim_point(), Vec3::new(100.0, 2.0, 0.0));
+        b.set_points(&[p]);
+        // Coming from the west: it walks to the stand point 1 m behind the point (-y), not to the point.
+        match b.step(&seeker(1, 60.0, 1), 0.0) {
+            Some(UseStep::Approach(stand)) => {
+                assert!(
+                    (stand.x - 100.0).abs() < 1e-4 && (stand.y + 1.0).abs() < 1e-4,
+                    "{stand:?}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        // At the point's side (within the radius but off the axis) it keeps walking to the stand point.
+        let mut side = seeker(1, 99.0, 1);
+        side.pos = Vec3::new(98.9, 0.0, 0.0);
+        assert!(matches!(b.step(&side, 0.5), Some(UseStep::Approach(_))));
+        // On the stand point: it uses it, facing +y (the flat direction to the aim point).
+        let mut on = seeker(1, 100.0, 1);
+        on.pos = Vec3::new(100.0, -1.0, 0.0);
+        match b.step(&on, 1.0) {
+            Some(UseStep::Use { toward, press, .. }) => {
+                assert!(press);
+                let flat = Vec3::new(toward.x, toward.y, 0.0).normalize_or_zero();
+                assert!(flat.y > 0.999, "{toward:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_point_too_high_for_the_radius_is_reached_only_close_in() {
+        let mut b = UseBoard::new();
+        let mut p = point(101, 100.0, 1, UseKind::Arm);
+        p.radius_m = Some(2.0);
+        p.position.z = 1.6;
+        b.set_points(&[p]);
+        // 1.6 m below: the flat reach is sqrt(4 - 2.56) - 0.35 = 0.85 m.
+        let mut s = seeker(1, 98.9, 1);
+        assert!(matches!(b.step(&s, 0.0), Some(UseStep::Approach(_))));
+        s.pos.x = 99.2;
+        assert!(matches!(b.step(&s, 0.1), Some(UseStep::Use { .. })));
+    }
+
+    #[test]
+    fn the_input_is_let_go_and_held_again_when_the_point_does_not_change() {
+        let mut b = UseBoard::new();
+        b.set_points(&[point(101, 100.0, 1, UseKind::Arm)]);
+        let s = seeker(1, 99.5, 1);
+        let press_at = |b: &mut UseBoard, t: f32| match b.step(&s, t) {
+            Some(UseStep::Use { press, .. }) => press,
+            other => panic!("{other:?}"),
+        };
+        // Hold 2 s + 0.5 s, let go 0.3 s, hold again (stepped every 0.1 s, as the claim must be asked for).
+        let mut presses = Vec::new();
+        for k in 0..=30 {
+            presses.push(press_at(&mut b, 10.0 + k as f32 * 0.1));
+        }
+        assert!(presses[..25].iter().all(|&p| p), "{presses:?}");
+        assert!(!presses[26] && !presses[27], "{presses:?}");
+        assert!(presses[29] && presses[30], "{presses:?}");
+        assert_eq!(b.stats.uses_started, 1, "one use, two holds");
     }
 }
