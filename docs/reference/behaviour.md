@@ -310,10 +310,16 @@ tickets, time left, objective charges, flag counts).
   and falls up to 0.15 when undermanned, rises 0.1 to hold a threatened objective and 0.2 to defend an armed charge,
   and follows the posture. Reserves wait at priority 0.4 and risk 0.25. Squads carry the risk and rules of
   engagement into their fire-and-flank orders.
+- **Covering a planted charge** (round BOT-RUSH-2). A unit sent to an enemy objective with a charge armed on it holds
+  `guard_armed_m` (18 m) short of it on its own side instead of assaulting it, so the attackers cover the charge
+  until it goes off and the defenders must come to it to defuse it; when it is destroyed it leaves the plan and the
+  next stage's objectives take its place.
 - The platoon layer (main effort, supporting effort, a reserve committed when a squad reports heavy contact) still
   exists for hosts that create platoons.
 - Tests: `nemesis-sim` phase16 (uneven pressure, the reserve, regroup, tickets, charges, a hidden enemy that never
-  reaches the plan, identical replays).
+  reaches the plan, identical replays); phase20 (round BOT-RUSH-2: a whole Rush stage against a scripted host that
+  applies the game's use test: arm, cover the charge, advance, arm the next stage; a defuse; the defenders'
+  garrisons and surge; a recorded state hash, `phase20_rush_stage`).
 
 ### 8.2 Known limits
 - The enemy estimate counts reported contacts only; it has no notion of what the team cannot see (an unscouted
@@ -360,8 +366,9 @@ parameters for these systems, not as neural networks.
   - Rush attackers: an assault needs three quarters of its strength up front, and squads regroup sooner (at half
     strength); pressed, they wait for more (2.2 per enemy) and take more cover; desperate, they take less cover and
     follow orders more closely.
-  - Rush defenders: 1.5 per enemy to hold, at least two squads on a threatened M-COM, a third of the units in reserve,
-    more cover, a shorter leash.
+  - Rush defenders: 1.5 per enemy to hold, at least two squads on a threatened M-COM, a two-soldier garrison on every
+    M-COM in play even before anyone threatens it (`held_garrison`, round BOT-RUSH-2), a third of the units in
+    reserve, more cover, a shorter leash. The reserve surges to an M-COM with a planted charge.
   - Squad modes (Squad Rush, Squad Deathmatch): no reserve, a short leash, more cover. Squad Deathmatch hunts
     (below). Air Superiority: no reserve.
   - The family without a mode state, and an unknown key, give the neutral profile (the §8 defaults).
@@ -371,11 +378,19 @@ parameters for these systems, not as neural networks.
   squads already took. The host gives the search points (from the level's team bases); a squad that passes a point
   sweeps it. Squads never read where an unreported enemy is.
 - **Built: objective use** (`objective_use.rs`), the press-and-hold of a Rush M-COM. The host gives the M-COMs as use
-  points (zone, position, the team that may use it, arm or defuse, hold time). One bot per point claims it: a bot of
-  the using team on foot, with no enemy within 15 m, that is within 30 m of the point or whose objective is (and at
-  most 90 m away); the nearest point first. It walks to the point, stops within 1.3 m,
-  faces it and holds interact. A claim lapses when the bot stops asking for it, and after 45 s without success the
-  bot is barred from that point for 30 s, so a teammate tries instead.
+  points (zone, position, the team that may use it, arm or defuse, hold time, and since round BOT-RUSH-2 the
+  interaction's own use radius, use angle and forward axis when it can read them). One bot per point claims it: a bot
+  of the using team on foot, with no enemy within 15 m, that is within 30 m of the point or whose objective is (and at
+  most 90 m away); the nearest point first. A claim lapses when the bot stops asking for it, and after 45 s without
+  success the bot is barred from that point for 30 s, so a teammate tries instead.
+  - Without the interaction's values it walks to the point, stops within 1.3 m, faces it and holds interact.
+  - With them it meets the game's own use test (BFBC2: within the use radius of the point, its flat facing within
+    the use angle of the direction to the point one radius ahead on the interaction's forward axis): it stands half a
+    radius behind the point on that axis (closer when the point lies above or below it), 0.35 m inside the radius,
+    and faces along the axis.
+  - It looks at the objective's middle (0.8 m up) while it holds; only the flat facing counts for the test. It holds
+    for the hold time plus 0.5 s; when the point has not changed by then it lets go for 0.3 s and holds again (the
+    game's hold restarts when the input is let go, and a press-only use needs a new press).
 - **Built: information rules.** A mode state with `hardcore` set turns spot markers off: bots neither send nor read
   spots. The host sets it only when it reads the server's Hardcore setting (battlefield-opfor cannot read it yet).
 - **Planned: honesty audit.** A test harness checks that every input reaching an agent is observable to a human in that seat

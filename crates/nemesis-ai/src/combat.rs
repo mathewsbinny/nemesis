@@ -3370,16 +3370,17 @@ impl AgentController for TacticalAgentManager {
             }
         }
 
-        // Using an objective: stand, face it, hold interact (the game's use test wants 2 m and the objective in
-        // front; the hold timer restarts when the input is let go).
-        if let Some(UseStep::Use { toward, .. }) = use_step {
+        // Using an objective: stand, face it, hold interact (DICE's use test: within the objective's radius, the
+        // flat facing within its angle; the hold timer restarts when the input is let go, so the board lets go
+        // briefly between holds).
+        if let Some(UseStep::Use { toward, press, .. }) = use_step {
             intents.locomotion.move_dir = Vec3::ZERO;
             intents.locomotion.desired_speed = 0.0;
             intents.locomotion.crouch = false;
             if !primary.is_some_and(|p| p.currently_visible) && toward.length_sq() > 1e-6 {
                 intents.aim.aim_dir = st.aimer.look_toward(toward, world.dt_seconds);
             }
-            intents.engagement.interact = true;
+            intents.engagement.interact = press;
         }
 
         // The move direction turns like a stick (round BOT-22): no snaps on foot. Stuck escapes, jumps, climbs and
