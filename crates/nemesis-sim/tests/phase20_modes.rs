@@ -467,6 +467,8 @@ fn hunt_zone_ids_do_not_collide_with_flags_or_mcoms() {
 /// DICE's MP_005GR-style values: `UseWithinRadius`, `UseWithinAngle`, `HoldToInteractTime` (arm 2 s, defuse 5 s).
 const USE_RADIUS_M: f32 = 2.0;
 const USE_ANGLE_DEG: f32 = 30.0;
+/// cos(30 deg), a constant (the platform cos is disallowed for determinism).
+const COS_USE_ANGLE: f32 = 0.866_025_4;
 const ARM_HOLD_S: f32 = 2.0;
 const DEFUSE_HOLD_S: f32 = 5.0;
 
@@ -571,7 +573,7 @@ impl FakeRush {
         let t = p.aim_point();
         let want = Vec3::new(t.x - pos.x, t.y - pos.y, 0.0).normalize_or_zero();
         let have = Vec3::new(aim.x, aim.y, 0.0).normalize_or_zero();
-        want.dot(have) >= (USE_ANGLE_DEG.to_radians()).cos()
+        want.dot(have) >= COS_USE_ANGLE
     }
 
     /// One tick after the step: returns whether anything changed (the host then publishes).
