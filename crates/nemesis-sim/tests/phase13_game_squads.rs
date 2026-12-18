@@ -871,3 +871,97 @@ fn a_spot_from_the_game_is_shared_with_the_team_and_not_repeated() {
         "a game spot is no bot communication"
     );
 }
+
+/// Round BOT-PERF-2: open ground with an islet around `ISLET` no foot path reaches (MP_012GR's M-COM on the islet).
+const ISLET: Vec3 = Vec3 {
+    x: 40.0,
+    y: -40.0,
+    z: 1.0,
+};
+
+#[derive(Clone, Debug)]
+struct IsletGround;
+
+impl nemesis_nav::NavBackend for IsletGround {
+    fn is_traversable(&self, _point: Vec3, _domain: LocomotionDomain) -> bool {
+        true
+    }
+
+    fn find_path(
+        &self,
+        start: Vec3,
+        goal: Vec3,
+        _domain: LocomotionDomain,
+    ) -> Option<nemesis_nav::NavPath> {
+        let on_islet = |p: Vec3| Vec3::new(p.x - ISLET.x, p.y - ISLET.y, 0.0).length() < 20.0;
+        (on_islet(start) == on_islet(goal)).then(|| nemesis_nav::NavPath {
+            waypoints: vec![start, goal],
+        })
+    }
+}
+
+/// Eight bots and two objectives, one of them on the islet, over `ticks`: (the islet's objective left out of the
+/// plan, ticks after the first order on it that some squad still held it, the follow share at the end).
+fn islet_run(ticks: u64) -> (bool, u64, f32) {
+    let bounds = Aabb::new(Vec3::new(-80.0, -80.0, 0.0), Vec3::new(80.0, 80.0, 5.0));
+    let mut arena = SimArena::new(bounds, DT);
+    let mut game = FakeGame::default();
+    for i in 0..8u32 {
+        arena.spawn_entity(
+            FactionId(1),
+            LocomotionDomain::Foot,
+            Vec3::new(-60.0, (i as f32 - 3.5) * 3.0, 1.0),
+            100.0,
+            true,
+        );
+        game.players.insert(
+            i,
+            Player {
+                team: 1,
+                squad: None,
+                leader: false,
+                human: false,
+            },
+        );
+    }
+    let mut m = manager(bounds, 12.0);
+    m.set_nav_world(Box::new(nemesis_nav::BackendWorld::new(IsletGround)));
+    m.upsert_zone_objective(zone(1, -20.0, 40.0));
+    m.upsert_zone_objective(zone(2, ISLET.x, ISLET.y));
+    let mut rt = runtime(1302);
+    let (mut first, mut held) = (None, 0u64);
+    for t in 1..=ticks {
+        run(&mut arena, &mut rt, &mut m, &mut game, t, t);
+        let on_islet = m
+            .game_squads()
+            .squads(FactionId(1))
+            .any(|s| s.order.is_some_and(|o| o.zone == ZoneId(2)));
+        if on_islet {
+            first.get_or_insert(t);
+            held += 1;
+        }
+    }
+    (
+        m.zone_demoted(FactionId(1), ZoneId(2)),
+        held,
+        follow_share(&arena, &m, &game, 1),
+    )
+}
+
+#[test]
+fn squads_are_not_left_on_an_objective_no_path_reaches() {
+    let (demoted, held, share) = islet_run(1500);
+    assert!(
+        demoted,
+        "the islet's objective is left out while it has no path"
+    );
+    // a squad is sent there at most briefly: its first plan fails and the order is replaced at the next team plan
+    assert!(
+        held <= 200,
+        "a squad held the islet's order for {held} ticks"
+    );
+    assert!(
+        share >= 0.6,
+        "the squads stand at the objective they can reach: follow share {share}"
+    );
+}

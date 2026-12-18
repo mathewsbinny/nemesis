@@ -636,6 +636,22 @@ impl GameSquads {
 
     /// The target `zone` changed hands or was destroyed: every squad order on it is replaced at the next plan,
     /// without waiting for the hysteresis.
+    /// [`Self::invalidate_zone`] for `team`'s plan orders (and their bot leaders' echoes) only (round BOT-PERF-2: an objective it cannot reach).
+    pub fn invalidate_zone_for(&mut self, team: FactionId, zone: ZoneId) {
+        for s in self
+            .teams
+            .get_mut(&team)
+            .into_iter()
+            .flat_map(|t| t.squads.values_mut())
+        {
+            if s.order
+                .is_some_and(|o| o.zone == zone && o.source != OrderSource::HumanLeader)
+            {
+                s.invalidated = true;
+            }
+        }
+    }
+
     pub fn invalidate_zone(&mut self, zone: ZoneId) {
         for s in self.teams.values_mut().flat_map(|t| t.squads.values_mut()) {
             if s.order.is_some_and(|o| o.zone == zone) {

@@ -7,7 +7,7 @@ use nemesis_core::{AgentController, AgentRecord, DeterministicRng, SpatialProxy,
 use nemesis_nav::{
     AreaBlocks, BLOCKED_COST, CostOverlay, LegMode, LegTransition, NavAgentProfile, NavBackend,
     NavEvent, NavGrid2D, NavLeg, NavMesh, NavPerch, NavVehicleState, NavWorld, PathFollower,
-    PerchRole, SeatRole, blend_steering, compute_separation,
+    PerchRole, PlanError, SeatRole, blend_steering, compute_separation,
 };
 use nemesis_proto::{
     Aabb, AgentCommand, AgentId, CommandNodeId, EntityId, EntityStateFlags, FactionId,
@@ -33,13 +33,13 @@ use crate::domains::{
 };
 use crate::game_squad::{
     BotNeeds, ClaimOutcome, GameSquadConfig, GameSquads, MemberId, MemberObservation, OrderKind,
-    OrderTuning, PlanContext, PlannedMission, RequestKind, Responder, SquadAction,
+    OrderSource, OrderTuning, PlanContext, PlannedMission, RequestKind, Responder, SquadAction,
     bot_request_need, leash_factor,
 };
 use crate::hunt::{HuntConfig, HuntInput, SearchPoint, plan_hunt, record_visits};
 use crate::influence::InfluenceMap2D;
 use crate::learning::{MemoryError, OpponentModel, TacticalBandit, TacticalMemory};
-use crate::legs::{LegAgent, LegExecutor, LegPhase, LegStats};
+use crate::legs::{LegAgent, LegExecutor, LegPhase, LegStats, LegStatus};
 use crate::mines::{MineLayer, MineStep, MineView, RouteMemory};
 use crate::mode_profile::{ModeProfile, mode_profile};
 use crate::motor::{
@@ -312,6 +312,24 @@ pub struct NavAgentStatus {
     pub goal: Option<Vec3>,
 }
 
+/// How long an objective no squad member could find a path to stays out of its team's plans, seconds (doubled on
+/// each repeat; round BOT-PERF-2).
+pub const NOPATH_DEMOTE_S: f32 = 30.0;
+/// The longest such demotion, seconds.
+pub const NOPATH_DEMOTE_MAX_S: f32 = 240.0;
+/// How far past its squad's leash radius a failed goal still counts as the order's, metres (a use point beside an
+/// M-COM, a lane point).
+pub const NOPATH_ORDER_SLACK_M: f32 = 15.0;
+
+/// An objective a team could find no path to.
+#[derive(Clone, Copy, Debug, Default)]
+struct NoPathMark {
+    /// Left out of the team's plans until then (manager clock, seconds).
+    until_s: f32,
+    /// Times it was left out.
+    strikes: u32,
+}
+
 /// First-party autonomous tactical controller combining perception, `NavGrid2D`,
 /// Utility arbitration, hierarchical task execution, spatial influence maps,
 /// recursive `CommandGraph` squad coordination, cover deconfliction, and telemetry.
@@ -430,6 +448,10 @@ pub struct TacticalAgentManager {
     mode_state: Option<ModeState>,
     /// Objectives already seen destroyed (their squad orders were invalidated once).
     destroyed_seen: std::collections::BTreeSet<ZoneId>,
+    /// Plans that found no path (agent, its side, the goal), since the last squad step.
+    nopath_reports: Vec<(AgentId, FactionId, Vec3)>,
+    /// Objectives a team's squads could find no path to, left out of its plans for a while (round BOT-PERF-2).
+    nopath_zones: BTreeMap<(FactionId, ZoneId), NoPathMark>,
     /// Each team's latest commander plan.
     team_plans: BTreeMap<FactionId, TeamPlan>,
     /// Places a hunting squad sweeps when its team knows of no enemy (round BOT-12; the host's level data).
@@ -530,6 +552,8 @@ impl TacticalAgentManager {
             comms: CommsState::default(),
             mode_state: None,
             destroyed_seen: std::collections::BTreeSet::new(),
+            nopath_reports: Vec::new(),
+            nopath_zones: BTreeMap::new(),
             team_plans: BTreeMap::new(),
             search_points: Vec::new(),
             hunt_visits: BTreeMap::new(),
@@ -1614,6 +1638,40 @@ impl TacticalAgentManager {
         }
     }
 
+    /// Plan orders no member could find a path to (round BOT-PERF-2: on MP_012GR the squads kept being sent to an
+    /// M-COM on an islet no foot path reaches, and parked there): a failed plan whose goal lies in its squad's plan
+    /// order area leaves that objective out of the team's plans for [`NOPATH_DEMOTE_S`] (doubled on each repeat,
+    /// up to [`NOPATH_DEMOTE_MAX_S`]), and the squads on it get another at the next plan. A human leader's order
+    /// stands.
+    fn demote_nopath_orders(&mut self, now_s: f32) {
+        for (agent, team, goal) in std::mem::take(&mut self.nopath_reports) {
+            let Some(s) = self.game_squads.squad_of_agent(agent) else {
+                continue;
+            };
+            let Some(o) = s.order.filter(|o| o.source != OrderSource::HumanLeader) else {
+                continue;
+            };
+            if goal.distance(o.position) > s.leash_radius_m + NOPATH_ORDER_SLACK_M {
+                continue; // a goal of its own (cover, a fight), not the order
+            }
+            let mark = self.nopath_zones.entry((team, o.zone)).or_default();
+            if mark.until_s > now_s {
+                continue; // already left out
+            }
+            mark.strikes = mark.strikes.saturating_add(1);
+            let doubling = 2f32.powi(mark.strikes.min(8) as i32 - 1);
+            mark.until_s = now_s + (NOPATH_DEMOTE_S * doubling).min(NOPATH_DEMOTE_MAX_S);
+            self.game_squads.invalidate_zone_for(team, o.zone);
+        }
+    }
+
+    /// Whether `team`'s plans leave `zone` out now (no path to it; [`Self::demote_nopath_orders`]).
+    pub fn zone_demoted(&self, team: FactionId, zone: ZoneId) -> bool {
+        self.nopath_zones
+            .get(&(team, zone))
+            .is_some_and(|m| m.until_s > self.clock_s)
+    }
+
     fn step_game_squads(&mut self, world: &WorldView<'_>, zones: &[ZoneObjective]) {
         let teams: Vec<FactionId> = self.game_squads.teams().collect();
         if teams.is_empty() {
@@ -1634,6 +1692,7 @@ impl TacticalAgentManager {
             self.destroyed_seen.insert(zone);
             self.game_squads.invalidate_zone(zone);
         }
+        self.demote_nopath_orders(now_s);
         if world.tick.0.is_multiple_of(10) {
             for &team in &teams {
                 let Some(inf) = self.influence_maps.get(&team) else {
@@ -1652,6 +1711,21 @@ impl TacticalAgentManager {
                     .commander(team)
                     .map(|c| team_contacts(&self.command_graph, c))
                     .unwrap_or_default();
+                // objectives this team's squads cannot reach now are left out while others remain (round BOT-PERF-2)
+                let reachable: Vec<ZoneObjective> = zones
+                    .iter()
+                    .filter(|z| {
+                        self.nopath_zones
+                            .get(&(team, z.zone_id))
+                            .is_none_or(|m| m.until_s <= now_s)
+                    })
+                    .copied()
+                    .collect();
+                let zones_now: &[ZoneObjective] = if reachable.is_empty() {
+                    zones
+                } else {
+                    &reachable
+                };
                 let plan = if hunting {
                     let visits = self.hunt_visits.entry(team).or_default();
                     record_visits(
@@ -1677,7 +1751,7 @@ impl TacticalAgentManager {
                     plan_forces(
                         &CommanderInput {
                             faction: team,
-                            objectives: zones,
+                            objectives: zones_now,
                             contacts: &contacts,
                             influence: inf,
                             opponent_model: self.opponent_models.get(&team),
@@ -3515,9 +3589,14 @@ impl AgentController for TacticalAgentManager {
                     inner: &overlay,
                     blocks: &self.area_blocks,
                 };
-                let _ = st
-                    .legs
-                    .tick(nw, &leg_agent, nav_goal, world.tick, &priced, &mut intents);
+                let status =
+                    st.legs
+                        .tick(nw, &leg_agent, nav_goal, world.tick, &priced, &mut intents);
+                if status == LegStatus::Failed(PlanError::NoPath)
+                    && let Some(g) = nav_goal
+                {
+                    self.nopath_reports.push((agent.agent_id, my_faction, g));
+                }
             }
             // The stuck ladder's third stage (ROADMAP 11.2): a runtime block over the spot it could not pass, priced
             // into every plan until it lapses (11.1).
