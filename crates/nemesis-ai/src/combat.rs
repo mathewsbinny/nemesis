@@ -157,6 +157,7 @@ struct BlockedOverlay<'a> {
 
 impl CostOverlay for BlockedOverlay<'_> {
     fn cost_per_mille(&self, mode: LegMode, p: Vec3) -> u32 {
+        let _prof = nemesis_core::prof::scope(nemesis_core::prof::Phase::NavOverlay);
         let base = self.inner.cost_per_mille(mode, p);
         if matches!(mode, LegMode::Foot | LegMode::Ground) && self.blocks.is_blocked(p) {
             base.saturating_add(((BLOCKED_COST - 1.0) * 1000.0) as u32)
@@ -2232,6 +2233,7 @@ impl AgentController for TacticalAgentManager {
             }
         }
 
+        let prof_perception = nemesis_core::prof::scope(nemesis_core::prof::Phase::Perception);
         // 1. Update non-omniscient BeliefState from local sensors + squad radio reports.
         let ctx = PerceptionContext {
             concealment: self.concealment.as_ref(),
@@ -2283,6 +2285,8 @@ impl AgentController for TacticalAgentManager {
         // (DICE's weapon strengths per target class, crate::target_domain), with the launcher if that is the stronger
         // weapon; armour he cannot hurt is watched and hidden from, not shot at. A seated agent fights with its seat's
         // gun as before.
+        drop(prof_perception);
+        let prof_targeting = nemesis_core::prof::scope(nemesis_core::prof::Phase::Targeting);
         let aware = st.belief.primary_threat().copied();
         let on_foot_kit = domain == LocomotionDomain::Foot
             && !world
@@ -2433,6 +2437,7 @@ impl AgentController for TacticalAgentManager {
                 self.target_choices.remove(&agent.agent_id);
             }
         }
+        drop(prof_targeting);
         if self.telemetry.is_enabled(TelemetryMask::PERCEPTION) {
             self.telemetry.push(AgentTraceEvent::Perception {
                 tick: world.tick,
@@ -2643,6 +2648,7 @@ impl AgentController for TacticalAgentManager {
                 .is_some_and(|c| c.intent == TacticalIntent::TakeCover)
         };
 
+        let prof_cover = nemesis_core::prof::scope(nemesis_core::prof::Phase::Cover);
         let cover_pos = if nav_cover {
             match (primary, self.nav_world.as_deref()) {
                 (Some(p), Some(nw)) => {
@@ -2740,6 +2746,7 @@ impl AgentController for TacticalAgentManager {
             None
         };
 
+        drop(prof_cover);
         // From the tick after the claim, running to the spot as well as at it (FIX-T5-BOTS: given only at the spot,
         // the run was given up whenever the fight scored a little higher; MP_005 had 3 arrivals in 15 minutes).
         let hold_bonus = if nav_cover {
@@ -3131,6 +3138,7 @@ impl AgentController for TacticalAgentManager {
         let in_vehicle = my_flags.contains(EntityStateFlags::IN_VEHICLE);
         let mut nav_hold = false;
         if self.nav_world.is_some() {
+            let _prof_nav = nemesis_core::prof::scope(nemesis_core::prof::Phase::NavMove);
             // Movement through the NavWorld: perch, lane, overlay, then the leg executor.
             let mut nav_goal = target_goal;
             let routine = support_goal.is_none()
@@ -3493,6 +3501,7 @@ impl AgentController for TacticalAgentManager {
             st.legs.tuning.foot_speed = f32::max(desired_speed, 1.0);
             let plans_before = st.legs.stats.plans;
             if let Some(nw) = self.nav_world.as_deref_mut() {
+                let _prof_legs = nemesis_core::prof::scope(nemesis_core::prof::Phase::Legs);
                 let overlay = TacticalOverlay {
                     tuning: &self.nav_tuning,
                     now: world.tick,

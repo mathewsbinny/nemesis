@@ -2,6 +2,7 @@
 //! owned 0-tick spatial proxy, budgeted multi-rate scheduler, and agent lifecycle management.
 
 pub mod lifecycle;
+pub mod prof;
 pub mod rng;
 pub mod runtime;
 pub mod scheduler;
