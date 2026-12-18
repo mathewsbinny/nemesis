@@ -120,6 +120,9 @@ pub struct UseTuning {
     /// looks at the objective while it uses it (DICE's test reads only the flat facing).
     pub aim_height_m: f32,
     pub eye_height_m: f32,
+    /// How far from its goal a walk may end (the leg executor's `foot_arrive_m`): a stand point is taken only when
+    /// a bot that stops this far short of it is still near enough to use the point after settling.
+    pub arrive_slack_m: f32,
 }
 
 impl Default for UseTuning {
@@ -140,6 +143,7 @@ impl Default for UseTuning {
             release_s: 0.3,
             aim_height_m: 0.8,
             eye_height_m: 1.6,
+            arrive_slack_m: 0.8,
         }
     }
 }
@@ -182,6 +186,8 @@ struct Claim {
     using: bool,
     /// When the current use started (the hold cycle runs from it).
     use_since: Option<f32>,
+    /// Where it stands to use the point, chosen once per claim (see [`UseBoard::step_on`]).
+    stand: Option<Vec3>,
 }
 
 /// Counters for logs and tests.
@@ -204,6 +210,65 @@ pub struct UseBoard {
 
 fn flat(a: Vec3, b: Vec3) -> f32 {
     Vec3::new(a.x - b.x, a.y - b.y, 0.0).length()
+}
+
+/// The flat distance within which a soldier whose feet are `dz` above the point is inside DICE's radius `r`,
+/// less the margin (at least 0.3 m).
+fn flat_reach(r: f32, dz: f32, margin: f32) -> f32 {
+    ((r * r - dz * dz).max(0.0).sqrt() - margin).max(0.3)
+}
+
+/// Where a bot stands to use `point` (facing axis `f`, radius `r`; see [`UseBoard::step_on`]): behind the point on
+/// the axis, or the first spot round it whose walkable point is within the use radius. `feet_z`: the seeker's feet
+/// (for the spot's distance when no walkable point is known).
+fn stand_point(
+    point: &UsePoint,
+    f: Vec3,
+    r: f32,
+    t: &UseTuning,
+    feet_z: f32,
+    ground: &dyn Fn(Vec3) -> Option<Vec3>,
+) -> Vec3 {
+    let d =
+        (r * t.stand_share).min(flat_reach(r, feet_z - point.position.z, t.radius_margin_m) * 0.8);
+    let behind = Vec3::new(
+        point.position.x - f.x * d,
+        point.position.y - f.y * d,
+        point.position.z,
+    );
+    // from behind (-f) round to the front, alternating sides, 22.5 degrees apart
+    // cos and sin of 0, 22.5, ..., 180 degrees (a table: no platform trigonometry)
+    const TURN: [(f32, f32); 9] = [
+        (1.0, 0.0),
+        (0.923_879_5, 0.382_683_43),
+        (0.707_106_77, 0.707_106_77),
+        (0.382_683_43, 0.923_879_5),
+        (0.0, 1.0),
+        (-0.382_683_43, 0.923_879_5),
+        (-0.707_106_77, 0.707_106_77),
+        (-0.923_879_5, 0.382_683_43),
+        (-1.0, 0.0),
+    ];
+    for k in 0..16usize {
+        let (cs, sn) = TURN[k.div_ceil(2)];
+        let sn = if k % 2 == 1 { sn } else { -sn };
+        let dir = Vec3::new(-f.x * cs + f.y * sn, -f.y * cs - f.x * sn, 0.0);
+        let spot = Vec3::new(
+            point.position.x + dir.x * d,
+            point.position.y + dir.y * d,
+            point.position.z,
+        );
+        // a walk ends up to `arrive_slack_m` short of it: from there the bot must still use the point (the
+        // settle rule's distance), or it waits out its claim (a spot whose floor is past a thin wall: MP_012GR's
+        // 106 again, 1.3 m off through the wall, 2.2 m where the walk ended)
+        if let Some(g) = ground(spot)
+            && flat(g, point.position) + t.arrive_slack_m
+                <= t.near_m.min(flat_reach(r, g.z - point.position.z, t.radius_margin_m) + 0.5)
+        {
+            return g;
+        }
+    }
+    behind
 }
 
 impl UseBoard {
@@ -247,8 +312,29 @@ impl UseBoard {
         self.barred.retain(|_, until| *until > now_s);
     }
 
-    /// One tick for one bot: its step on a point it holds or may claim, else `None` (it plays on as before).
+    /// One tick for one bot: its step on a point it holds or may claim, else `None` (it plays on as before). Without
+    /// a navigation surface: every stand point is taken as it is (see [`Self::step_on`]).
     pub fn step(&mut self, s: &UseSeeker, now_s: f32) -> Option<UseStep> {
+        self.step_on(s, now_s, &|p| Some(p))
+    }
+
+    /// [`Self::step`] on a navigation surface: `ground(p)` is the walkable point nearest `p` (within about a metre
+    /// and a half), `None` when there is none.
+    ///
+    /// With DICE's radius known the bot stands behind the point on its facing axis; that spot can be inside a wall
+    /// or past one (an M-COM against a wall faces away from it: MP_012GR's 106, round BOT-PERF-2, where the claimant
+    /// walked to the walkable point nearest the spot, 3.5 m off behind the wall, and waited there until its claim
+    /// timed out, claim after claim). So the stand point is chosen once per claim: the first of the spots around
+    /// the point, at the same distance, from behind it round to its front (each side in turn, 22.5 degrees apart),
+    /// whose walkable point is near enough that a walk ending [`UseTuning::arrive_slack_m`] short of it still
+    /// leaves the bot within the distance it uses the point from; the bot walks to that walkable point. With none,
+    /// the spot behind it, as before.
+    pub fn step_on(
+        &mut self,
+        s: &UseSeeker,
+        now_s: f32,
+        ground: &dyn Fn(Vec3) -> Option<Vec3>,
+    ) -> Option<UseStep> {
         self.expire(now_s);
         if !s.on_foot || s.close_threat {
             return None;
@@ -286,6 +372,7 @@ impl UseBoard {
                         near_since: None,
                         using: false,
                         use_since: None,
+                        stand: None,
                     },
                 );
                 self.stats.claims += 1;
@@ -295,21 +382,15 @@ impl UseBoard {
         let point = *self.points.iter().find(|p| p.zone == zone)?;
         let c = self.claims.get_mut(&zone)?;
         c.last_s = now_s;
-        // Where to stand: behind the point on its facing axis when DICE's values are known, else the point.
+        // Where to stand: behind the point on its facing axis when DICE's values are known (or the first spot round
+        // it the bot can stand on within the radius), else the point.
         let (stand, reach) = match (point.flat_facing(), point.radius_m) {
             (facing, Some(r)) if r > 0.0 => {
-                let dz = s.pos.z - point.position.z;
-                let flat_max = (r * r - dz * dz).max(0.0).sqrt();
-                let reach = (flat_max - t.radius_margin_m).max(0.3);
+                let reach = flat_reach(r, s.pos.z - point.position.z, t.radius_margin_m);
                 let stand = match facing {
-                    Some(f) => {
-                        let d = (r * t.stand_share).min(reach * 0.8);
-                        Vec3::new(
-                            point.position.x - f.x * d,
-                            point.position.y - f.y * d,
-                            point.position.z,
-                        )
-                    }
+                    Some(f) => *c
+                        .stand
+                        .get_or_insert_with(|| stand_point(&point, f, r, &t, s.pos.z, ground)),
                     None => point.position,
                 };
                 (stand, reach)
@@ -525,6 +606,66 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Round BOT-PERF-2 (MP_012GR's M-COM 106): the spot behind the point is in a thin wall whose far side is the
+    /// nearest floor; a walk there ends short of it, out of reach (the sim: 2.2 m off, live 3.5 m), so the bot stands
+    /// at the first spot round the point from which it still uses it.
+    #[test]
+    fn a_point_against_a_wall_is_used_from_a_spot_in_front() {
+        let mut b = UseBoard::new();
+        let mut p = UsePoint::new(
+            ZoneId(106),
+            Vec3::new(100.0, 0.0, 0.86),
+            FactionId(1),
+            UseKind::Arm,
+            2.0,
+        );
+        p.radius_m = Some(2.0);
+        p.angle_deg = Some(120.0);
+        // faces -x, into the room; a thin wall runs along x = 100.2 .. 100.6 behind it
+        p.facing = Some(Vec3::new(-1.0, 0.0, 0.0));
+        b.set_points(&[p]);
+        // the floor: x < 99.6 (the room, eroded off the wall) and x > 101.2 (past the thin wall, 1.2 m from the point: within the radius, but a walk ending 0.8 m short leaves the bot 2 m off); feet at z 0
+        let ground = |q: Vec3| {
+            let x = if q.x < 99.6 || q.x > 101.2 {
+                q.x
+            } else if q.x - 99.6 < 101.2 - q.x {
+                99.6
+            } else {
+                101.2
+            };
+            Some(Vec3::new(x, q.y, 0.0))
+        };
+        let mut s = seeker(1, 60.0, 1);
+        let stand = match b.step_on(&s, 0.0, &ground) {
+            Some(UseStep::Approach(stand)) => stand,
+            other => panic!("{other:?}"),
+        };
+        assert!(stand.x < 99.65, "the stand point is in the room: {stand:?}");
+        assert!(
+            flat(stand, p.position) <= 1.5,
+            "within the use radius: {stand:?}"
+        );
+        // without the walkable check the bot walked to the spot behind the point (in the wall)
+        let mut old = UseBoard::new();
+        old.set_points(&[p]);
+        assert!(matches!(old.step(&s, 0.0), Some(UseStep::Approach(q)) if q.x > 100.5));
+        // on the stand point it uses the point, facing along the axis (the aim point is 2 m ahead, at x 98)
+        s.pos = stand;
+        match b.step_on(&s, 0.5, &ground) {
+            Some(UseStep::Use { toward, press, .. }) => {
+                assert!(press);
+                assert!(toward.x < 0.0, "{toward:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // the stand point is kept for the claim (no new nearest queries)
+        let none = |_: Vec3| -> Option<Vec3> { None };
+        assert!(matches!(
+            b.step_on(&s, 0.6, &none),
+            Some(UseStep::Use { .. })
+        ));
     }
 
     #[test]

@@ -3128,7 +3128,13 @@ impl AgentController for TacticalAgentManager {
                 && my_pos.distance(p.last_known_pos) <= self.use_board.tuning.threat_close_m
         });
         let use_step = if support_goal.is_none() {
-            self.use_board.step(
+            // the stand point is a walkable one within the use radius (round BOT-PERF-2: an M-COM against a wall)
+            let nw = self.nav_world.as_deref();
+            let ground = |q: Vec3| match nw {
+                Some(w) => w.nearest(q, LocomotionDomain::Foot, 1.5),
+                None => Some(q),
+            };
+            self.use_board.step_on(
                 &UseSeeker {
                     agent: agent.agent_id,
                     faction: my_faction,
@@ -3138,6 +3144,7 @@ impl AgentController for TacticalAgentManager {
                     close_threat,
                 },
                 self.clock_s,
+                &ground,
             )
         } else {
             None
