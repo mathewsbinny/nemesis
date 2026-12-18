@@ -700,8 +700,22 @@ impl LegExecutor {
             && nav.version() != self.version
             && !matches!(self.phase, LegPhase::Boarding | LegPhase::Dismounting)
         {
-            want = true;
-            self.stats.replans_world += 1;
+            // Round BOT-PERF-1: a world change replans only the plans it touches (the world's own plan check);
+            // replanning every agent on every change put all of them into one tick (MP_012GR with a collapse a
+            // second: 31 searches, a 370 ms step). Only a multimodal world checks its plans against its changes; with
+            // any other every change replans, as before.
+            let touched = !nav.capabilities().multimodal
+                || self.plan.as_ref().is_none_or(|p| {
+                    let _prof_check =
+                        nemesis_core::prof::scope(nemesis_core::prof::Phase::NavCheck);
+                    nav.check_plan(p.id, a.entity, now).is_err()
+                });
+            if touched {
+                want = true;
+                self.stats.replans_world += 1;
+            } else {
+                self.version = nav.version();
+            }
         }
         if !want
             && let Some(p) = self.plan.as_ref()
