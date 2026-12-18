@@ -506,9 +506,9 @@ impl LegExecutor {
         now: Tick,
         overlay: &dyn CostOverlay,
     ) -> Result<(), PlanError> {
-        if let Some(p) = self.plan.take() {
-            nav.release_plan(p.id, a.entity);
-        }
+        // Round BOT-PERF-2 (review BP1 S5): the current plan is kept until its replacement arrives; a deferred ask
+        // (the backend's tick budget) goes on with it while it still holds.
+        let old = self.plan.take();
         self.goal = Some(goal);
         self.goalless_since = None;
         self.planned_at = now;
@@ -533,6 +533,9 @@ impl LegExecutor {
         drop(prof_plan);
         match planned {
             Ok(p) => {
+                if let Some(o) = old {
+                    nav.release_plan(o.id, a.entity);
+                }
                 self.plan = Some(p);
                 self.abandon_ride = false;
                 self.leg = 0;
@@ -543,11 +546,23 @@ impl LegExecutor {
                 // The backend's search budget ran out (round BOT-PERF-1: a host spreads long searches over ticks and
                 // keeps this one): ask again next tick, where it goes on. Not a failure.
                 self.stats.deferred += 1;
-                self.phase = LegPhase::Idle;
                 self.retry_at = Tick(now.0 + 1);
+                if let Some(o) = old {
+                    if nav.check_plan(o.id, a.entity, now).is_ok() {
+                        // still valid: follow it meanwhile and ask again next tick
+                        self.plan = Some(o);
+                        self.replan_next = true;
+                        return Ok(());
+                    }
+                    nav.release_plan(o.id, a.entity);
+                }
+                self.phase = LegPhase::Idle;
                 Err(PlanError::WorkLimit)
             }
             Err(e) => {
+                if let Some(o) = old {
+                    nav.release_plan(o.id, a.entity);
+                }
                 self.stats.failures += 1;
                 self.stats.last_failure = Some(e);
                 self.phase = LegPhase::Idle;
@@ -1600,6 +1615,12 @@ mod tests {
         plans: u32,
         /// Plans answered `WorkLimit` first (a backend spreading its search over ticks).
         defer: u32,
+        /// Round BOT-PERF-2: a multimodal world (its plan check decides world-change replans), its version, whether
+        /// its plan check passes, and the plans released.
+        multimodal: bool,
+        version: u64,
+        check_fails: bool,
+        released: Vec<u32>,
     }
 
     impl NavWorld for BreachWorld {
@@ -1630,6 +1651,11 @@ mod tests {
             };
             let mut breach = LegWaypoint::at(Vec3::new(5.0, 0.0, 0.0));
             breach.action = WaypointAction::Breach { part: 7 };
+            let mid = if self.multimodal {
+                LegWaypoint::at(Vec3::new(5.0, 0.0, 0.0))
+            } else {
+                breach
+            };
             Ok(NavPlan {
                 id: nemesis_nav::PlanId(self.plans),
                 legs: vec![NavLeg {
@@ -1639,7 +1665,7 @@ mod tests {
                     role: None,
                     start,
                     end: req.goal,
-                    points: vec![LegWaypoint::at(start), breach, LegWaypoint::at(req.goal)],
+                    points: vec![LegWaypoint::at(start), mid, LegWaypoint::at(req.goal)],
                     refined: true,
                     enter: LegTransition::None,
                     exit: LegTransition::None,
@@ -1654,13 +1680,141 @@ mod tests {
                 made_at: req.now,
             })
         }
+        fn capabilities(&self) -> nemesis_nav::NavCaps {
+            nemesis_nav::NavCaps {
+                multimodal: self.multimodal,
+                ..nemesis_nav::NavCaps::default()
+            }
+        }
+        fn version(&self) -> u64 {
+            self.version
+        }
+        fn check_plan(
+            &self,
+            _plan: nemesis_nav::PlanId,
+            _entity: EntityId,
+            _now: Tick,
+        ) -> Result<(), nemesis_nav::ReplanReason> {
+            if self.check_fails {
+                Err(nemesis_nav::ReplanReason::WorldChanged)
+            } else {
+                Ok(())
+            }
+        }
+        fn release_plan(&mut self, plan: nemesis_nav::PlanId, _entity: EntityId) {
+            self.released.push(plan.0);
+        }
+    }
+
+    fn walker() -> LegAgent {
+        LegAgent {
+            agent: AgentId::new(0, 0),
+            entity: EntityId::new(0, 0),
+            faction: FactionId(1),
+            pos: Vec3::new(0.0, 0.0, 0.0),
+            vel: Vec3::ZERO,
+            yaw: 0.0,
+            in_vehicle: false,
+            profile: NavAgentProfile::default(),
+        }
+    }
+
+    #[test]
+    fn a_world_change_replans_only_plans_its_check_finds_touched() {
+        // Round BOT-PERF-2 (review BP1 T1): with a multimodal world a version change replans a plan only when the
+        // world's plan check fails; any other world replans on every change, as before round BOT-PERF-1.
+        let goal = Vec3::new(10.0, 0.0, 0.0);
+        for (multimodal, check_fails, replans) in
+            [(true, false, 0), (true, true, 1), (false, false, 1)]
+        {
+            let mut nav = BreachWorld {
+                multimodal,
+                ..BreachWorld::default()
+            };
+            let mut ex = LegExecutor::default();
+            let a = walker();
+            let mut out = AgentIntents::default();
+            let _ = ex.tick(&mut nav, &a, Some(goal), Tick(1), &NoOverlay, &mut out);
+            nav.version = 1;
+            nav.check_fails = check_fails;
+            let mut out = AgentIntents::default();
+            let _ = ex.tick(&mut nav, &a, Some(goal), Tick(2), &NoOverlay, &mut out);
+            assert_eq!(
+                (ex.stats.replans_world, nav.plans),
+                (replans, 1 + replans),
+                "multimodal {multimodal}, check fails {check_fails}: {:?}",
+                ex.stats
+            );
+            // a kept plan takes the new version: no second check the next tick
+            nav.check_fails = true;
+            let mut out = AgentIntents::default();
+            let _ = ex.tick(&mut nav, &a, Some(goal), Tick(3), &NoOverlay, &mut out);
+            assert_eq!(ex.stats.replans_world, replans);
+        }
+    }
+
+    #[test]
+    fn a_deferred_replan_keeps_following_the_plan_it_replaces() {
+        // Round BOT-PERF-2 (review BP1 S5): the goal moves, the backend defers the new plan two ticks; meanwhile
+        // the agent keeps walking its current plan (still valid), which is released only once the new one comes.
+        let mut nav = BreachWorld {
+            multimodal: true,
+            ..BreachWorld::default()
+        };
+        let mut ex = LegExecutor::default();
+        let a = walker();
+        let mut out = AgentIntents::default();
+        let _ = ex.tick(
+            &mut nav,
+            &a,
+            Some(Vec3::new(10.0, 0.0, 0.0)),
+            Tick(1),
+            &NoOverlay,
+            &mut out,
+        );
+        assert_eq!(nav.plans, 1);
+        nav.defer = 2;
+        let far = Vec3::new(40.0, 0.0, 0.0);
+        let t0 = 1 + u64::from(LegTuning::default().check_every);
+        for t in t0..t0 + 2 {
+            let mut out = AgentIntents::default();
+            let st = ex.tick(&mut nav, &a, Some(far), Tick(t), &NoOverlay, &mut out);
+            assert_eq!(st, LegStatus::Running, "tick {t}");
+            assert!(
+                out.locomotion.desired_speed > 0.0,
+                "tick {t}: the agent stood still"
+            );
+            assert_eq!(ex.plan().map(|p| p.id.0), Some(1));
+            assert!(nav.released.is_empty());
+        }
+        let mut out = AgentIntents::default();
+        let _ = ex.tick(&mut nav, &a, Some(far), Tick(t0 + 2), &NoOverlay, &mut out);
+        assert_eq!(
+            (nav.plans, ex.stats.deferred, ex.stats.failures),
+            (2, 2, 0),
+            "{:?}",
+            ex.stats
+        );
+        assert_eq!(ex.plan().map(|p| p.id.0), Some(2));
+        assert_eq!(nav.released, vec![1]);
+        // a deferred replan of a plan no longer valid stops the agent and drops the plan
+        nav.defer = 1;
+        nav.check_fails = true;
+        nav.version = 1;
+        let mut out = AgentIntents::default();
+        let _ = ex.tick(&mut nav, &a, Some(far), Tick(t0 + 3), &NoOverlay, &mut out);
+        assert!(ex.plan().is_none());
+        assert_eq!(nav.released, vec![1, 2]);
     }
 
     #[test]
     fn a_deferred_plan_is_asked_again_next_tick_and_is_no_failure() {
         // Round BOT-PERF-1: a backend whose search budget ran out answers WorkLimit; the executor asks again the
         // next tick (not after plan_retry_ticks) and counts no failure.
-        let mut nav = BreachWorld { plans: 0, defer: 3 };
+        let mut nav = BreachWorld {
+            defer: 3,
+            ..BreachWorld::default()
+        };
         let mut ex = LegExecutor::default();
         let a = LegAgent {
             agent: AgentId::new(0, 0),
