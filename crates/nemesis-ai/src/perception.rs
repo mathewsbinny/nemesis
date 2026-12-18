@@ -5,7 +5,16 @@
 //! distance, with the angle off the view centre and with concealment (grass and foliage, [`crate::concealment`]);
 //! movement, sprinting, firing, a team spot and having just shot this observer cut the concealment. A detected
 //! target stays tracked through brief breaks and is lost after [`DetectionConfig::lose_s`] unseen; its contact keeps
-//! the last-known position (suppressive fire, investigation).
+//! the last-known position (looking, searching, flanking; never direct fire).
+//!
+//! Awareness (ROADMAP Phase 11.3 / 11.4, rounds BOT-17 / BOT-18): a contact's `confidence` is its awareness,
+//! `0.0 -> 1.0`. Only sight reaches [`ENGAGE_AWARENESS`]: the meter fills by distance, the angle off the view centre,
+//! the target's stance (crouched / prone fill slower) and its movement, sprinting and firing (faster), and drains
+//! continuously out of sight. A target half-noticed (meter at [`DetectionConfig::notice_meter`] or more) is a contact
+//! below 1.0 the bot may turn to. Hearing is capped at [`HEAR_AWARENESS_CAP`] with positional noise that grows with
+//! distance, being hit the same, and a teammate's callout at [`CALLOUT_AWARENESS_CAP`]: such contacts drive turning,
+//! investigating and flanking only. [`ContactRecord::engageable`] is the one gate for direct fire: live sight and
+//! awareness 1.0.
 
 use nemesis_proto::fmath::DetMath;
 use std::collections::BTreeMap;
@@ -16,6 +25,16 @@ use nemesis_proto::{
 };
 
 use crate::concealment::{ConcealmentGrid, GrassView, SightLine, concealment};
+
+/// Awareness a contact needs, with live sight, before direct fire (ROADMAP 11.3).
+pub const ENGAGE_AWARENESS: f32 = 1.0;
+/// Highest awareness hearing alone gives (ROADMAP 11.4): enough to turn and investigate, never to shoot. Being hit
+/// (a damage direction, not a sight) is capped the same.
+pub const HEAR_AWARENESS_CAP: f32 = 0.75;
+/// Highest awareness a teammate's callout gives (ROADMAP 11.4): enough to orient and flank, never to blind-fire.
+pub const CALLOUT_AWARENESS_CAP: f32 = 0.60;
+/// Awareness a heard sound gives (below [`HEAR_AWARENESS_CAP`]; a remembered sighting heard again drops to the cap).
+const HEARD_AWARENESS: f32 = 0.65;
 
 /// Sensory capabilities of an individual agent.
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -119,8 +138,24 @@ pub struct DetectionConfig {
     pub aim_spread_per_conc: f32,
     /// Extra settle time before firing per unit of concealment.
     pub settle_s_per_conc: f32,
-    /// A visually lost contact is still suppressed at its last-known position for this long.
-    pub lost_suppress_s: f32,
+    /// Meter fill rate multiplier for a standing / crouched / prone target (ROADMAP 11.3 posture penalty; applies in
+    /// the open too, on top of grass).
+    pub stance_rate: [f32; 3],
+    /// Meter fill rate multiplier for a moving target (ROADMAP 11.3).
+    pub rate_moving: f32,
+    /// Meter fill rate multiplier for a sprinting target.
+    pub rate_sprinting: f32,
+    /// Meter fill rate multiplier for a target that fired within `fire_window_s`.
+    pub rate_firing: f32,
+    /// A target whose meter reaches this is noticed: a contact below full awareness the bot may turn toward, never
+    /// fire at.
+    pub notice_meter: f32,
+    /// Positional error of a heard contact, as a fraction of its distance (ROADMAP 11.4).
+    pub hear_noise_frac: f32,
+    /// Positional error of an attacker known only from being hit, as a fraction of its distance.
+    pub damage_noise_frac: f32,
+    /// Upper bound of either positional error, metres.
+    pub noise_max_m: f32,
     /// Eye height of a seated observer over its reported position when the host gives no eye (round BOT-45): a
     /// seat is not a stance, so a crouch or prone flag on a seated agent does not lower its eye.
     pub seated_eye_height: f32,
@@ -157,7 +192,14 @@ impl Default for DetectionConfig {
             shot_window_s: 3.0,
             aim_spread_per_conc: 2.0,
             settle_s_per_conc: 0.6,
-            lost_suppress_s: 3.0,
+            stance_rate: [1.0, 0.8, 0.6],
+            rate_moving: 1.25,
+            rate_sprinting: 1.5,
+            rate_firing: 2.0,
+            notice_meter: 0.35,
+            hear_noise_frac: 0.15,
+            damage_noise_frac: 0.2,
+            noise_max_m: 25.0,
             seated_eye_height: 1.8,
             hull_clear_m: 4.0,
         }
@@ -188,6 +230,49 @@ impl DetectionConfig {
         };
         self.open_detect_s.max(1e-3) * dist_mult * angle_mult
     }
+
+    /// Fill-rate multiplier from what the target is doing (ROADMAP 11.3): crouched / prone fill slower; moving,
+    /// sprinting and firing faster.
+    pub fn cue_rate(&self, acts: &TargetActs) -> f32 {
+        let mut r = self.stance_rate[Self::stance_index(acts.stance)].max(0.0);
+        if acts.sprinting {
+            r *= self.rate_sprinting.max(0.0);
+        } else if acts.moving {
+            r *= self.rate_moving.max(0.0);
+        }
+        if acts.firing {
+            r *= self.rate_firing.max(0.0);
+        }
+        r
+    }
+
+    /// Seconds to fill the meter for an exposed target: [`Self::open_time_s`] over [`Self::cue_rate`], never below
+    /// `open_detect_s` (DICE's reaction: no cue makes a bot notice faster than that).
+    pub fn fill_time_s(
+        &self,
+        sensor: &SensorConfig,
+        dist: f32,
+        cos_off: f32,
+        acts: &TargetActs,
+    ) -> f32 {
+        let t = self.open_time_s(sensor, dist, cos_off);
+        let rate = self.cue_rate(acts);
+        if rate <= 1e-6 {
+            return f32::INFINITY;
+        }
+        (t / rate).max(self.open_detect_s.max(1e-3))
+    }
+}
+
+/// What a target is doing this tick, as the observer can tell (stance, movement, firing, spotted, hit me).
+#[derive(Copy, Clone, PartialEq, Eq, Default, Debug)]
+pub struct TargetActs {
+    pub stance: Stance,
+    pub moving: bool,
+    pub sprinting: bool,
+    pub firing: bool,
+    pub spotted: bool,
+    pub shot_me: bool,
 }
 
 /// What the observer's side knows about a target's actions this tick (own agents' commands).
@@ -279,6 +364,48 @@ pub struct ContactRecord {
     pub currently_visible: bool,
     pub source: ContactSource,
     pub threat_score: f32,
+}
+
+impl ContactRecord {
+    /// The contact's awareness, `0..=1` (ROADMAP 11.3: the `confidence` field).
+    #[inline]
+    pub fn awareness(&self) -> f32 {
+        self.confidence
+    }
+
+    /// May be engaged with direct fire (ROADMAP 11.3 / 11.4): in live sight now and fully aware. Heard, hit-by,
+    /// called-out, noticed-only and remembered contacts never are.
+    #[inline]
+    pub fn engageable(&self) -> bool {
+        self.currently_visible
+            && self.source == ContactSource::Visual
+            && self.confidence >= ENGAGE_AWARENESS
+    }
+}
+
+/// Deterministic positional error for a non-visual contact (ROADMAP 11.4): up to `frac` of the distance (bounded
+/// by `max_m`), in a direction and size that depend only on the observer, the source and the tick.
+fn positional_noise(
+    observer: EntityId,
+    source: EntityId,
+    tick: Tick,
+    dist: f32,
+    frac: f32,
+    max_m: f32,
+) -> Vec3 {
+    let mut h = observer.to_raw().rotate_left(17)
+        ^ source.to_raw()
+        ^ tick.0.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    h ^= h >> 33;
+    let a = (h & 0xFFFF) as f32 / 65_536.0 * std::f32::consts::TAU;
+    let r = ((h >> 16) & 0xFFFF) as f32 / 65_535.0;
+    // never exact: at least a third of the bound
+    let m = (dist * frac.max(0.0)).min(max_m.max(0.0)) * (0.35 + 0.65 * r);
+    Vec3::new(a.det_cos() * m, a.det_sin() * m, 0.0)
 }
 
 /// One observer's detection state of one target.
@@ -446,8 +573,12 @@ impl BeliefState {
                 continue;
             }
             let other_faction = world.components.factions.get(other_id).copied();
-            // Allies and entities of no side (an empty vehicle, a spectator) are not contacts.
+            // Allies and entities of no side (an empty vehicle, a spectator) are not contacts. A side is live
+            // (protocol 0.5, round BOT-PROTO-05): an enemy who changes team stops being a contact, with its meter
+            // and every cue this agent kept on it, on the first tick it is on the other side; heard and hit-by
+            // contacts of a teammate (friendly fire) go the same way.
             if !self_faction.hostile_to(other_faction) {
+                self.forget(other_id);
                 continue;
             }
 
@@ -487,7 +618,8 @@ impl BeliefState {
                     vel,
                     flags,
                 };
-                let c = self.target_concealment(&target, eye, world, ctx, det);
+                let acts = self.target_acts(&target, world, ctx, det);
+                let c = self.target_concealment(&target, &acts, eye, world, ctx, det);
                 d.concealment = c;
                 let exposure = 1.0 - c;
                 let need = if d.detected {
@@ -500,7 +632,7 @@ impl BeliefState {
                     if d.detected {
                         d.meter = 1.0;
                     } else {
-                        let t = det.open_time_s(sensor, dist, cos_off);
+                        let t = det.fill_time_s(sensor, dist, cos_off, &acts);
                         d.meter += dt / t * exposure * exposure;
                         if d.meter >= 1.0 {
                             d.meter = 1.0;
@@ -532,6 +664,24 @@ impl BeliefState {
                         threat_score: threat,
                     },
                 );
+            } else if sensed && d.meter >= det.notice_meter {
+                // Noticed, not yet recognised (ROADMAP 11.3): a contact below full awareness, so the bot can turn
+                // to it; never a visible one, so never fired at. A remembered sighting keeps its own record.
+                let entry = self.contacts.entry(other_id).or_insert(ContactRecord {
+                    entity_id: other_id,
+                    faction: other_faction,
+                    last_known_pos: other_tf.position,
+                    last_known_vel: Vec3::ZERO,
+                    last_sensed_tick: now,
+                    confidence: 0.0,
+                    currently_visible: false,
+                    source: ContactSource::Visual,
+                    threat_score: 0.0,
+                });
+                entry.last_known_pos = other_tf.position;
+                entry.last_sensed_tick = now;
+                entry.confidence = entry.confidence.max(d.meter).min(ENGAGE_AWARENESS - 1e-3);
+                entry.source = ContactSource::Visual;
             }
             if d.meter > 0.0 || d.detected {
                 self.detections.insert(other_id, d);
@@ -559,21 +709,32 @@ impl BeliefState {
                     }
                     let dist = my_pos.distance(position);
                     if dist <= sensor.hearing_range * loudness.max(0.1) {
+                        // Heard, not seen (ROADMAP 11.4): a rough place, awareness at most the hearing cap.
+                        let heard_at = position
+                            + positional_noise(
+                                self_entity,
+                                src_id,
+                                now,
+                                dist,
+                                det.hear_noise_frac,
+                                det.noise_max_m,
+                            );
+                        let heard = HEARD_AWARENESS;
                         let entry = self.contacts.entry(src_id).or_insert(ContactRecord {
                             entity_id: src_id,
                             faction: world.components.factions.get(src_id).copied(),
-                            last_known_pos: position,
+                            last_known_pos: heard_at,
                             last_known_vel: Vec3::ZERO,
                             last_sensed_tick: now,
-                            confidence: 0.65,
+                            confidence: heard,
                             currently_visible: false,
                             source: ContactSource::Auditory,
                             threat_score: 0.0,
                         });
                         if !entry.currently_visible {
-                            entry.last_known_pos = position;
+                            entry.last_known_pos = heard_at;
                             entry.last_sensed_tick = now;
-                            entry.confidence = entry.confidence.max(0.65);
+                            entry.confidence = entry.confidence.max(heard).min(HEAR_AWARENESS_CAP);
                             entry.source = ContactSource::Auditory;
                         }
                     }
@@ -586,27 +747,47 @@ impl BeliefState {
                 } if victim == self_entity => {
                     self.last_damaged_tick = Some(now);
                     self.last_damage_from = Some(impact_pos);
-                    if let Some(att_id) = attacker {
+                    // A teammate's hit (friendly fire) is felt, but the teammate is no contact (its side is live,
+                    // round BOT-PROTO-05); an attacker of unknown side still is.
+                    let teammate = attacker.is_some_and(|a| {
+                        world
+                            .components
+                            .factions
+                            .get(a)
+                            .is_some_and(|f| !self_faction.hostile_to(Some(*f)))
+                    });
+                    if let Some(att_id) = attacker.filter(|_| !teammate) {
                         let att_pos = world
                             .components
                             .transforms
                             .get(att_id)
                             .map_or(impact_pos, |t| t.position);
+                        // Hit from a direction (the game's damage indicator), not a sighting (ROADMAP 11.4): a
+                        // rough place at most at the hearing cap, unless the attacker is in sight now.
+                        let felt_at = att_pos
+                            + positional_noise(
+                                self_entity,
+                                att_id,
+                                now,
+                                my_pos.distance(att_pos),
+                                det.damage_noise_frac,
+                                det.noise_max_m,
+                            );
                         let entry = self.contacts.entry(att_id).or_insert(ContactRecord {
                             entity_id: att_id,
                             faction: world.components.factions.get(att_id).copied(),
-                            last_known_pos: att_pos,
+                            last_known_pos: felt_at,
                             last_known_vel: Vec3::ZERO,
                             last_sensed_tick: now,
-                            confidence: 0.85,
+                            confidence: HEAR_AWARENESS_CAP,
                             currently_visible: false,
                             source: ContactSource::Damage,
                             threat_score: 0.0,
                         });
-                        entry.last_known_pos = att_pos;
-                        entry.last_sensed_tick = now;
-                        entry.confidence = entry.confidence.max(0.85);
                         if !entry.currently_visible {
+                            entry.last_known_pos = felt_at;
+                            entry.last_sensed_tick = now;
+                            entry.confidence = HEAR_AWARENESS_CAP;
                             entry.source = ContactSource::Damage;
                         }
                     }
@@ -690,10 +871,65 @@ impl BeliefState {
         nav.visible(from, to) != Some(false)
     }
 
+    /// What one target is doing this tick, as far as the observer can tell: its stance (standing for anyone not on
+    /// foot), movement, sprinting, firing (seen or heard), spotted by the observer's team, and having just hit the
+    /// observer.
+    fn target_acts(
+        &self,
+        t: &TargetView,
+        world: &WorldView<'_>,
+        ctx: &PerceptionContext<'_>,
+        det: &DetectionConfig,
+    ) -> TargetActs {
+        let on_foot = world
+            .components
+            .domains
+            .get(t.id)
+            .copied()
+            .unwrap_or(LocomotionDomain::Foot)
+            == LocomotionDomain::Foot
+            && !t.flags.contains(EntityStateFlags::IN_VEHICLE);
+        let cue = ctx.cues.and_then(|c| c.get(&t.id)).copied();
+        let stance = if on_foot {
+            cue.and_then(|c| c.stance)
+                .unwrap_or_else(|| Stance::of_flags(t.flags))
+        } else {
+            Stance::Standing
+        };
+        let dt = world.dt_seconds;
+        let now = world.tick;
+        let speed = Vec3::new(t.vel.x, t.vel.y, 0.0).length();
+        let sprinting = t.flags.contains(EntityStateFlags::SPRINTING)
+            || cue.is_some_and(|c| c.sprinting)
+            || speed >= det.sprint_speed;
+        TargetActs {
+            stance,
+            moving: sprinting || speed >= det.move_speed,
+            sprinting,
+            firing: t.flags.contains(EntityStateFlags::FIRING)
+                || within(now, cue.and_then(|c| c.last_fire), det.fire_window_s, dt)
+                || within(
+                    now,
+                    self.heard_fire.get(&t.id).copied(),
+                    det.fire_window_s,
+                    dt,
+                ),
+            spotted: t.flags.contains(EntityStateFlags::SPOTTED)
+                || within(
+                    now,
+                    ctx.spots.and_then(|s| s.get(&t.id).copied()),
+                    det.spot_window_s,
+                    dt,
+                ),
+            shot_me: within(now, self.shot_by.get(&t.id).copied(), det.shot_window_s, dt),
+        }
+    }
+
     /// Concealment of one target from `eye` this tick, after the cues (`0` in the open).
     fn target_concealment(
         &self,
         t: &TargetView,
+        acts: &TargetActs,
         eye: Vec3,
         world: &WorldView<'_>,
         ctx: &PerceptionContext<'_>,
@@ -702,6 +938,7 @@ impl BeliefState {
         let Some(grid) = ctx.concealment else {
             return 0.0;
         };
+        // Grass hides soldiers on foot only (a vehicle or a seat stands above it).
         let on_foot = world
             .components
             .domains
@@ -712,17 +949,13 @@ impl BeliefState {
         if !on_foot || t.flags.contains(EntityStateFlags::IN_VEHICLE) {
             return 0.0;
         }
-        let cue = ctx.cues.and_then(|c| c.get(&t.id)).copied();
-        let stance = cue
-            .and_then(|c| c.stance)
-            .unwrap_or_else(|| Stance::of_flags(t.flags));
         let parts = concealment(
             grid,
             &ctx.grass,
             SightLine {
                 eye,
                 feet: t.feet,
-                body_height: det.body_height[DetectionConfig::stance_index(stance)],
+                body_height: det.body_height[DetectionConfig::stance_index(acts.stance)],
             },
             det.line_m,
             det.line_k,
@@ -731,42 +964,38 @@ impl BeliefState {
             return 1.0;
         }
         let mut c = parts.total;
-        let dt = world.dt_seconds;
-        let now = world.tick;
-        let speed = Vec3::new(t.vel.x, t.vel.y, 0.0).length();
-        if t.flags.contains(EntityStateFlags::SPRINTING)
-            || cue.is_some_and(|c| c.sprinting)
-            || speed >= det.sprint_speed
-        {
+        if acts.sprinting {
             c *= det.cut_sprinting;
-        } else if speed >= det.move_speed {
+        } else if acts.moving {
             c *= det.cut_moving;
         }
-        if t.flags.contains(EntityStateFlags::FIRING)
-            || within(now, cue.and_then(|c| c.last_fire), det.fire_window_s, dt)
-            || within(
-                now,
-                self.heard_fire.get(&t.id).copied(),
-                det.fire_window_s,
-                dt,
-            )
-        {
+        if acts.firing {
             c *= det.cut_firing;
         }
-        if t.flags.contains(EntityStateFlags::SPOTTED)
-            || within(
-                now,
-                ctx.spots.and_then(|s| s.get(&t.id).copied()),
-                det.spot_window_s,
-                dt,
-            )
-        {
+        if acts.spotted {
             c *= det.cut_spotted;
         }
-        if within(now, self.shot_by.get(&t.id).copied(), det.shot_window_s, dt) {
+        if acts.shot_me {
             c *= det.cut_shot_me;
         }
         c.clamp(0.0, 1.0)
+    }
+
+    /// Drops everything this agent knows of `target`: its contact, detection meter, and having shot or been heard
+    /// by it (a target that is no longer an enemy; round BOT-PROTO-05).
+    pub fn forget(&mut self, target: EntityId) {
+        self.contacts.remove(&target);
+        self.detections.remove(&target);
+        self.shot_by.remove(&target);
+        self.heard_fire.remove(&target);
+    }
+
+    /// Whether this agent keeps any state on `target` (a contact, a meter, a cue).
+    pub fn knows(&self, target: EntityId) -> bool {
+        self.contacts.contains_key(&target)
+            || self.detections.contains_key(&target)
+            || self.shot_by.contains_key(&target)
+            || self.heard_fire.contains_key(&target)
     }
 
     /// The detection state of a target (none: never in sight, or forgotten).
@@ -783,7 +1012,8 @@ impl BeliefState {
     pub fn ingest_report(&mut self, mut rec: ContactRecord, current_tick: Tick) {
         rec.currently_visible = false;
         rec.source = ContactSource::Report;
-        rec.confidence = (rec.confidence * 0.85).clamp(0.1, 0.9);
+        // A teammate's callout (ROADMAP 11.4): orient and flank on it, never fire.
+        rec.confidence = (rec.confidence * 0.85).clamp(0.1, CALLOUT_AWARENESS_CAP);
         if rec.last_sensed_tick.0 == 0 {
             rec.last_sensed_tick = current_tick;
         }
@@ -854,5 +1084,83 @@ mod tests {
         assert!((d.open_time_s(&s, 0.0, s.vision_cos_half_fov) - 0.3).abs() < 1e-4);
         // Inside the 15 deg cone: no penalty.
         assert!((d.open_time_s(&s, 0.0, 10f32.to_radians().det_cos()) - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stance_and_actions_scale_the_fill_time_but_never_below_the_reaction() {
+        let s = SensorConfig::default();
+        let d = s.detection;
+        let acts = |stance, moving, sprinting, firing| TargetActs {
+            stance,
+            moving,
+            sprinting,
+            firing,
+            ..TargetActs::default()
+        };
+        let t = |a: TargetActs| d.fill_time_s(&s, 40.0, 1.0, &a);
+        let stand = t(acts(Stance::Standing, false, false, false));
+        let crouch = t(acts(Stance::Crouched, false, false, false));
+        let prone = t(acts(Stance::Prone, false, false, false));
+        assert!(stand < crouch && crouch < prone);
+        assert!((prone / stand - 1.0 / 0.6).abs() < 1e-4);
+        let moving = t(acts(Stance::Standing, true, false, false));
+        let sprint = t(acts(Stance::Standing, true, true, false));
+        let firing = t(acts(Stance::Prone, false, false, true));
+        assert!(sprint < moving && moving < stand);
+        assert!(firing < prone);
+        // Near and centred, a sprinting shooter is still noticed no faster than DICE's 0.1 s.
+        let near = d.fill_time_s(&s, 0.0, 1.0, &acts(Stance::Standing, true, true, true));
+        assert!((near - d.open_detect_s).abs() < 1e-6);
+    }
+
+    fn rec(source: ContactSource, visible: bool, confidence: f32) -> ContactRecord {
+        ContactRecord {
+            entity_id: EntityId::new(3, 0),
+            faction: Some(FactionId(2)),
+            last_known_pos: Vec3::new(10.0, 0.0, 0.0),
+            last_known_vel: Vec3::ZERO,
+            last_sensed_tick: Tick(5),
+            confidence,
+            currently_visible: visible,
+            source,
+            threat_score: 0.5,
+        }
+    }
+
+    #[test]
+    fn only_live_full_awareness_sight_is_engageable() {
+        assert!(rec(ContactSource::Visual, true, 1.0).engageable());
+        assert!(!rec(ContactSource::Visual, true, 0.99).engageable());
+        assert!(!rec(ContactSource::Visual, false, 1.0).engageable());
+        assert!(!rec(ContactSource::Auditory, true, 1.0).engageable());
+        assert!(!rec(ContactSource::Damage, false, 0.75).engageable());
+        assert!(!rec(ContactSource::Report, false, 0.6).engageable());
+    }
+
+    #[test]
+    fn a_callout_is_capped_and_never_engageable() {
+        let mut b = BeliefState::new();
+        b.ingest_report(rec(ContactSource::Visual, true, 1.0), Tick(6));
+        let c = b.contacts().next().copied();
+        assert!(c.is_some());
+        let Some(c) = c else { return };
+        assert!(c.awareness() <= CALLOUT_AWARENESS_CAP + 1e-6);
+        assert!(!c.currently_visible && c.source == ContactSource::Report);
+        assert!(!c.engageable());
+    }
+
+    #[test]
+    fn positional_noise_is_bounded_deterministic_and_never_zero() {
+        let (a, b) = (EntityId::new(1, 0), EntityId::new(2, 0));
+        for tick in 0..200u64 {
+            let n = positional_noise(a, b, Tick(tick), 40.0, 0.15, 25.0);
+            assert_eq!(n, positional_noise(a, b, Tick(tick), 40.0, 0.15, 25.0));
+            let m = n.length();
+            assert!((0.35 * 6.0 - 1e-3..=6.0 + 1e-3).contains(&m), "{m}");
+            assert!(n.z == 0.0);
+        }
+        // Bounded by max_m far away.
+        let far = positional_noise(a, b, Tick(1), 1000.0, 0.15, 25.0).length();
+        assert!(far <= 25.0 + 1e-3);
     }
 }

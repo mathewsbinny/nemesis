@@ -69,6 +69,9 @@ fn run(s: Setup, ticks: u64) -> Vec<(AgentCommand, Vec3)> {
         TelemetryMask::NONE,
     );
     m.set_weapon_reading(0, s.reading);
+    // Round BOT-20: the aim now sways (a slow random walk, never zero); an Elite bot's sway is the smallest, so the
+    // posture's height shows through it.
+    m.set_skill_tier(0, nemesis_ai::SkillTier::Elite);
     let mut out = Vec::new();
     for t in 1..=ticks {
         let input = a.build_step_input(Tick(t));
@@ -96,12 +99,12 @@ fn full() -> WeaponReading {
     }
 }
 
-/// The aim's height drop per metre (`z / horizontal`) over the first `n` shots.
+/// The aim's height drop per metre (`z / horizontal`) over every shot (round BOT-20: the sway averages out over more
+/// shots than the first ten).
 fn mean_slope(cmds: &[(AgentCommand, Vec3)]) -> f32 {
     let shots: Vec<f32> = cmds
         .iter()
         .filter(|(c, _)| has(c, ActionFlags::FIRE_PRIMARY))
-        .take(10)
         .map(|(c, _)| {
             let d = c.aim_dir;
             d.z / (d.x * d.x + d.y * d.y).sqrt().max(1e-6)

@@ -16,6 +16,8 @@ pub struct LocomotionChannel {
     pub sprint: bool,
     pub jump: bool,
     pub deploy_chute: bool,
+    /// An aeroplane's landing gear held up (round BOT-15).
+    pub gear_up: bool,
 }
 
 /// Orientation / aiming intent produced independently of locomotion.
@@ -48,6 +50,10 @@ pub struct EngagementChannel {
     pub resupply: bool,
     pub spot_target: bool,
     pub desired_slot: Option<u8>,
+    /// Fire the seat's countermeasure weapon: flares, or a BF1943 aircraft's bombs (round BOT-15).
+    pub countermeasure: bool,
+    /// A melee swing (ROADMAP 11.2: the stuck ladder's first stage at a breachable barrier).
+    pub melee: bool,
 }
 
 /// High-level semantic intent channel for hosts that consume tactical orders directly.
@@ -120,6 +126,15 @@ impl AgentIntents {
         }
         if self.locomotion.deploy_chute {
             actions |= ActionFlags::DEPLOY_CHUTE.0;
+        }
+        if self.locomotion.gear_up {
+            actions |= ActionFlags::GEAR_UP.0;
+        }
+        if self.engagement.countermeasure {
+            actions |= ActionFlags::FIRE_COUNTERMEASURE.0;
+        }
+        if self.engagement.melee {
+            actions |= ActionFlags::MELEE.0;
         }
 
         AgentCommand {

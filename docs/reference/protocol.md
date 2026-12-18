@@ -5,12 +5,12 @@ audience: developer
 status: current
 owner: proto
 last-reviewed: 2026-12-12
-applies-to: protocol 0.4
+applies-to: protocol 0.5
 ---
 # Protocol reference
 
 The data a host and Nemesis exchange each tick, as defined in `nemesis-proto` (`crates/nemesis-proto/src/protocol.rs`)
-and exported over the C ABI by `nemesis-ffi`. The current version is **0.4** (`CURRENT_PROTOCOL_VERSION`). For the
+and exported over the C ABI by `nemesis-ffi`. The current version is **0.5** (`CURRENT_PROTOCOL_VERSION`). For the
 steps to connect a host, see [Integrate a host](../how-to/integrate-a-host.md). For the version rules, see
 [decision 0003](../decisions/0003-protocol-versioning.md).
 
@@ -24,7 +24,10 @@ Coordinates are right-handed, Z up, in metres. Hosts convert at their boundary.
 | 0.2 | `WorldEvent::Nav` (replay tag 3): recorded navigation-world events | a 0.1 reader rejects a 0.2 stream only if it carries a `Nav` event |
 | 0.3 | entity flags `SPRINTING` (bit 5), `FIRING` (bit 6), `SPOTTED` (bit 7) | older readers ignore unknown flag bits |
 | 0.4 | action flags `FIRE_COUNTERMEASURE` (bit 16), `GEAR_UP` (bit 17), `MELEE` (bit 18) | `AgentCommand`s are not recorded in replays, so 0.3 and 0.4 readers decode each other's streams; a host that tests only the action bits it knows ignores bits 16-18 |
+| 0.5 | `EntityUpdate::faction` and `EntityUpdate::domain`: an entity's side and domain on every update (`None` keeps them) | a replay frame carrying them ends in tag 2, which a 0.4 reader refuses cleanly |
 
+- Side changes: an observed entity (a human) changes side in place on its update. An autonomous agent is bound to
+  its side at registration (command node, squad, objective): re-add it on a side change.
 - A replay reader accepts any minor version of its own major version and rejects another major version
   (`ReplayError::IncompatibleVersion`).
 - `crates/nemesis-proto/tests/wire_contract.rs` pins every flag value, the replay header and a whole-stream FNV-1a
@@ -35,7 +38,7 @@ Coordinates are right-handed, Z up, in metres. Hosts convert at their boundary.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `protocol_version` | 0.4 | the version the host speaks |
+| `protocol_version` | 0.5 | the version the host speaks |
 | `provides_spatial_proxy` | `true` | the host sends obstacle geometry (`ObstacleDelta`) for Nemesis's own line-of-sight queries |
 | `supports_host_raycasts` | `false` | the host answers deferred `SpatialQueryRequest`s on the next tick |
 | `supports_dynamic_obstacles` | `true` | obstacles change during the match |
@@ -48,7 +51,7 @@ Coordinates are right-handed, Z up, in metres. Hosts convert at their boundary.
 | `tick` | `Tick` | the step number |
 | `dt_seconds` | `f32` | the fixed step length |
 | `spawns` | `Vec<EntitySpawn>` | new entities: id, faction, `LocomotionDomain`, transform, velocity, health, max health, flags, `autonomous` (Nemesis drives it) |
-| `updates` | `Vec<EntityUpdate>` | id, transform, velocity, health, flags |
+| `updates` | `Vec<EntityUpdate>` | id, transform, velocity, health, flags; `faction` and `domain` (0.5, `None` keeps them) |
 | `despawns` | `Vec<EntityId>` | entities gone |
 | `obstacle_deltas` | `Vec<ObstacleDelta>` | `Upsert { id, bounds, blocks_sight, blocks_movement }` or `Remove(id)` |
 | `events` | `Vec<WorldEvent>` | see below |
@@ -162,7 +165,7 @@ The library builds as `rlib`, `cdylib` and `staticlib`. The header is
 [`crates/nemesis-ffi/include/nemesis.h`](../../crates/nemesis-ffi/include/nemesis.h).
 
 - `NemesisWorldConfig::abi_version` must equal `nemesis_abi_version()`, which is `(major << 16) | minor` of the
-  protocol version (`0x0000_0004` for 0.4). Take it from the library; never hard-code it. A mismatch returns
+  protocol version (`0x0000_0005` for 0.5). Take it from the library; never hard-code it. A mismatch returns
   `NEMESIS_ERR_INCOMPATIBLE_ABI_VERSION`; a wrong `struct_size` returns `NEMESIS_ERR_INVALID_STRUCT_SIZE`.
 - Status codes: `NEMESIS_OK` (0), `NEMESIS_ERR_NULL_POINTER` (-1), `NEMESIS_ERR_INCOMPATIBLE_ABI_VERSION` (-2),
   `NEMESIS_ERR_INVALID_STRUCT_SIZE` (-3), `NEMESIS_ERR_INVALID_ARGUMENT` (-4).

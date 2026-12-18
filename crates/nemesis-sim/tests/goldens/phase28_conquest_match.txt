@@ -1,0 +1,4 @@
+# nemesis state-hash ratchet: phase28_conquest_match (tests/ratchet/mod.rs; round BOT-CONTRACT1)
+# One-way: a change fails until re-recorded with NEMESIS_BLESS_REASON="<why>".
+# change: first record (round SIM-1): a Conquest match on a HeightGrid terrain with ballistic fire, body kinematics and respawns
+windows a4fb966feef58d7b

@@ -106,6 +106,18 @@ impl CoverReservationTable {
         }
     }
 
+    /// Whether another agent holds a spot within the minimum spacing of `pos` (round BOT-44: no stacking).
+    pub fn is_taken(&self, agent: AgentId, pos: Vec3) -> bool {
+        self.claims
+            .iter()
+            .any(|(&other, &p)| other != agent && p.distance(pos) < self.min_spacing)
+    }
+
+    /// Reserves a spot found elsewhere (the navigation world's cover; round BOT-44).
+    pub fn claim_point(&mut self, agent: AgentId, pos: Vec3) {
+        self.claims.insert(agent, pos);
+    }
+
     #[inline]
     pub fn claimed_position(&self, agent: AgentId) -> Option<Vec3> {
         self.claims.get(&agent).copied()

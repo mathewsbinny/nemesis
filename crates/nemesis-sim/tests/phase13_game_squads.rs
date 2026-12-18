@@ -41,6 +41,8 @@ struct FakeGame {
     order_seq: u32,
     joins: u32,
     leaders_made: u32,
+    /// Round BOT-14: the Faithful display, where the host places no visible game order, so nothing is echoed back.
+    faithful: bool,
 }
 
 impl FakeGame {
@@ -119,7 +121,7 @@ impl FakeGame {
                     .players
                     .get(&leader.0)
                     .is_some_and(|p| p.leader && p.squad == Some(squad));
-                if !leads {
+                if !leads || self.faithful {
                     continue;
                 }
                 self.order_seq += 1;
@@ -475,12 +477,36 @@ fn a_request_is_claimed_by_one_medic_who_goes_to_the_requester() {
             .requests(FactionId(1))
             .is_some_and(|b| b.claim_of(MemberId(2)).is_none())
     );
+    // Round BOT-11: the claim is a communication the host may voice ("let me heal"), made once.
+    let acks: Vec<_> = m
+        .take_comms_events()
+        .into_iter()
+        .filter(|e| matches!(e, nemesis_ai::CommsEvent::Ack { id: a, .. } if *a == id))
+        .collect();
+    assert_eq!(
+        acks,
+        vec![nemesis_ai::CommsEvent::Ack {
+            faction: FactionId(1),
+            id,
+            responder: MemberId(1),
+            requester: MemberId(7),
+            kind: nemesis_ai::RequestKind::Medic,
+        }]
+    );
 }
 
 fn four_team_run(seed: u64) -> (u64, FakeGame, TacticalAgentManager) {
+    four_team_run_shown(seed, false)
+}
+
+/// The four-team run, with bot leaders' orders shown in the game (echoed back) or not (`faithful`).
+fn four_team_run_shown(seed: u64, faithful: bool) -> (u64, FakeGame, TacticalAgentManager) {
     let bounds = Aabb::new(Vec3::new(-80.0, -80.0, 0.0), Vec3::new(80.0, 80.0, 5.0));
     let mut arena = SimArena::new(bounds, DT);
-    let mut game = FakeGame::default();
+    let mut game = FakeGame {
+        faithful,
+        ..FakeGame::default()
+    };
     let corners = [(-60.0, -60.0), (60.0, -60.0), (-60.0, 60.0), (60.0, 60.0)];
     for team in 1..=4u16 {
         let (cx, cy) = corners[usize::from(team - 1)];
@@ -750,5 +776,98 @@ fn a_squad_on_its_way_keeps_its_flag_when_the_other_is_only_slightly_better() {
     assert!(
         without >= 2,
         "without commitment the squad swaps at the {hysteresis_s} s cadence ({without} changes): the churn this fixes"
+    );
+}
+
+/// Round BOT-14: the display choice changes only what the host shows. With the Faithful display the host places no
+/// game order, so no bot leader's order is echoed back; the bots still do exactly the same (identical state hashes
+/// and the same orders asked for).
+#[test]
+fn the_bots_act_the_same_whether_their_orders_are_shown_or_not() {
+    let (shown, gs, ms) = four_team_run_shown(1306, false);
+    let (faithful, gf, mf) = four_team_run_shown(1306, true);
+    assert_eq!(shown, faithful, "same world state either way");
+    assert_eq!(gs.orders_placed, gf.orders_placed, "same orders asked for");
+    for team in 1..=4u16 {
+        let a = ms
+            .game_squads()
+            .squad(FactionId(team), 0)
+            .and_then(|s| s.order);
+        let b = mf
+            .game_squads()
+            .squad(FactionId(team), 0)
+            .and_then(|s| s.order);
+        assert_eq!(a.map(|o| (o.zone, o.kind)), b.map(|o| (o.zone, o.kind)));
+        assert_eq!(a.map(|o| o.source), Some(OrderSource::BotLeader));
+        assert_eq!(b.map(|o| o.source), Some(OrderSource::Plan));
+    }
+}
+
+/// Round BOT-11: two bots facing each other in the open spot each other: one event per bot per cooldown, on the
+/// enemy, and none on Hardcore (no spot markers there, so nothing a player could show).
+#[test]
+fn bots_spot_enemies_they_see_as_communications_for_the_host() {
+    let run_spots = |hardcore: bool| {
+        let bounds = Aabb::new(Vec3::new(-50.0, -50.0, 0.0), Vec3::new(50.0, 50.0, 5.0));
+        let mut arena = SimArena::new(bounds, DT);
+        for (x, team) in [(-10.0f32, 1u16), (10.0, 2)] {
+            arena.spawn_entity(
+                FactionId(team),
+                LocomotionDomain::Foot,
+                Vec3::new(x, 0.0, 1.0),
+                100.0,
+                true,
+            );
+        }
+        let mut m = manager(bounds, 10.0);
+        m.set_mode_state(Some(nemesis_ai::ModeState {
+            mode: "bc2/conquest".into(),
+            hardcore,
+            ..nemesis_ai::ModeState::default()
+        }));
+        let mut rt = runtime(1307);
+        let mut events = Vec::new();
+        for t in 1..=180 {
+            let input = arena.build_step_input(Tick(t));
+            let out = rt.step(&input, &mut m);
+            arena.apply_step_output(&out);
+            events.extend(m.take_comms_events());
+        }
+        events
+    };
+    let spots: Vec<_> = run_spots(false)
+        .into_iter()
+        .filter_map(|e| match e {
+            nemesis_ai::CommsEvent::Spot {
+                agent,
+                faction,
+                target,
+            } => Some((agent.index(), faction, target.index())),
+            _ => None,
+        })
+        .collect();
+    assert!(!spots.is_empty(), "a normal server: spots");
+    for &(agent, faction, target) in &spots {
+        assert_ne!(agent, target);
+        assert_eq!(faction, FactionId(if agent == 0 { 1 } else { 2 }));
+    }
+    // 6 s with a 3 s cooldown and the team's spot window: at most a few spots per bot, no storm.
+    assert!(spots.len() <= 6, "{spots:?}");
+    assert!(run_spots(true).is_empty(), "Hardcore: no spots");
+}
+
+/// Round BOT-11: a spot the game shows (a human's) counts for that team from the next tick, and a bot of that team
+/// does not spot the same enemy again.
+#[test]
+fn a_spot_from_the_game_is_shared_with_the_team_and_not_repeated() {
+    let mut m = manager(
+        Aabb::new(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, 5.0)),
+        10.0,
+    );
+    m.observe_spot(FactionId(1), EntityId::new(5, 0), Tick(10));
+    m.observe_spot(FactionId(1), EntityId::new(5, 0), Tick(8));
+    assert!(
+        m.take_comms_events().is_empty(),
+        "a game spot is no bot communication"
     );
 }

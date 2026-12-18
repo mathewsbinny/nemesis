@@ -3,8 +3,8 @@
 //! A bot looks down a field of 0.75 m grass (a ground-cover grid like causeway's `CONC` layer). A prone enemy in
 //! the grass at mid range stays unseen; the same enemy is seen once it fires, sprints or is spotted by the bot's
 //! team, when it lies beyond the grass draw distance, and when the human's grass setting (Low) does not draw grass
-//! that far. A detected target that drops out of sight keeps its last-known position for suppressive fire. Runs
-//! replay identically.
+//! that far. A detected target that drops out of sight keeps its last-known position, but is never fired at
+//! there (ROADMAP 11.4, round BOT-17-18; before: 3 s of suppressive fire). Runs replay identically.
 
 use nemesis_ai::{
     ConcealmentGrid, GrassView, GroundCover, SensorConfig, TacticalAgentManager, TelemetryMask,
@@ -183,8 +183,8 @@ fn without_grass_the_same_target_is_seen_within_a_fraction_of_a_second() {
         },
         60,
     );
-    // Open ground at 30 m, view centre: 0.1 s x 1.5 = 0.15 s.
-    assert!(o.seen_at.is_some_and(|t| t <= 6), "seen at {:?}", o.seen_at);
+    // Open ground at 30 m, view centre: 0.1 s x 1.5 = 0.15 s, over the prone rate 0.6 = 0.25 s (ROADMAP 11.3).
+    assert!(o.seen_at.is_some_and(|t| t <= 9), "seen at {:?}", o.seen_at);
 }
 
 #[test]
@@ -303,7 +303,7 @@ fn beyond_the_grass_draw_distance_the_target_is_seen() {
 }
 
 #[test]
-fn a_lost_contact_keeps_its_last_known_position_and_is_suppressed() {
+fn a_lost_contact_keeps_its_last_known_position_and_is_not_fired_at() {
     let b = bounds();
     let s = Setup {
         target_x: 20.0,
@@ -347,9 +347,9 @@ fn a_lost_contact_keeps_its_last_known_position_and_is_suppressed() {
             }
         }
     }
-    assert!(
-        fired_after_loss > 0,
-        "no suppressive fire at the last-known position"
+    assert_eq!(
+        fired_after_loss, 0,
+        "fired at a memory-only contact's last-known position"
     );
 }
 

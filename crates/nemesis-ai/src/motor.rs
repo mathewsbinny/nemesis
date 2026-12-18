@@ -235,25 +235,238 @@ impl Default for SkillProfile {
     }
 }
 
-/// Human-like aiming controller with reaction delay, angular slew-rate smoothing,
-/// velocity-based target leading, and deterministic RNG spread jitter.
+// ---------------------------------------------------------------------------
+// Human-like aim (round BOT-20, ROADMAP 11.5). Every number in this block is Nemesis tuning, not DICE data: DICE's
+// own AI aimed by its own rules, which the bots no longer use.
+// ---------------------------------------------------------------------------
+
+/// A flick's error never settles faster than this time constant (seconds).
+pub const HUMAN_MIN_SETTLE_S: f32 = 0.18;
+/// The aim follows a moving target's angle with at least this time constant (seconds): no laser tracking.
+pub const HUMAN_MIN_TRACK_LAG_S: f32 = 0.08;
+/// A flick misses by at least this share of the turn it makes.
+pub const HUMAN_MIN_SWING: f32 = 0.06;
+/// At most this share of each recoil kick is taken out: the rest stays in the aim until it recovers.
+pub const HUMAN_MAX_RECOIL_COMP: f32 = 0.85;
+/// The lead a bot gives a moving target is off by at least this share (standard deviation of the lead factor).
+pub const HUMAN_MIN_LEAD_ERR: f32 = 0.10;
+/// The aim's steady sway never drops under this (radians, standard deviation; the old uniform floor's spread).
+pub const HUMAN_MIN_WOBBLE_RAD: f32 = HUMAN_MIN_AIM_SPREAD_RAD * 0.577;
+/// Each acquisition's reaction varies by up to this many ticks either way (never under the floor).
+pub const REACTION_JITTER_TICKS: u64 = 2;
+/// First-shot fairness: the opening shots of an engagement sway this many times wider, fading over
+/// [`OPENING_FADE_S`]; first shots at a target tend to miss.
+pub const OPENING_ERROR_MULT: f32 = 1.8;
+/// Seconds over which the opening sway fades back to the steady sway.
+pub const OPENING_FADE_S: f32 = 0.5;
+/// Time constant of the sway's random walk (seconds): the aim drifts, it does not shake.
+pub const WOBBLE_TAU_S: f32 = 0.35;
+/// Recoil left in the aim recovers with this time constant (seconds).
+pub const RECOIL_RECOVER_S: f32 = 0.3;
+/// A target out of engagement for longer than this (ticks) needs a new reaction before the next shot.
+pub const ENGAGE_GAP_TICKS: u64 = 15;
+/// Being hit throws the aim off by about this much (radians), settling as a flick does.
+pub const FLINCH_RAD: f32 = 0.06;
+
+/// One bot's aim, drawn from its skill and its own seed (round BOT-20): two bots of one difficulty do not aim alike.
+/// [`AimTraits::clamped`] holds every trait to the human caps above, whatever the skill or match form.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct AimTraits {
+    /// Ticks from noticing a target to the first move of the aim, and from full awareness to the first shot.
+    pub reaction_ticks: u64,
+    /// The flick's error as a share of the turn.
+    pub swing: f32,
+    /// Seconds for the flick's error to fall to 1/e.
+    pub settle_s: f32,
+    /// Seconds of lag in following a moving target's angle.
+    pub track_lag_s: f32,
+    /// Share of each recoil kick taken out.
+    pub recoil_comp: f32,
+    /// Standard deviation of the lead factor (1.0 = the right lead).
+    pub lead_err: f32,
+    /// Steady sway, radians (standard deviation).
+    pub wobble_rad: f32,
+}
+
+/// Skill in `[0, 1]` read from a profile's aim spread (the one axis every profile, tier or continuous, sets by skill).
+#[must_use]
+pub fn aim_skill(p: &SkillProfile) -> f32 {
+    ((0.095 - p.aim_spread_rad) / (0.095 - HUMAN_MIN_AIM_SPREAD_RAD)).clamp(0.0, 1.0)
+}
+
+impl AimTraits {
+    /// The traits of the bot with `seed` at `profile`'s skill: the skill sets the band's centre, the seed the bot's
+    /// place in it (about +-20-25 %).
+    #[must_use]
+    pub fn derive(profile: &SkillProfile, seed: u64) -> Self {
+        let p = profile.clamped_human_fair();
+        let t = aim_skill(&p);
+        let mut r = DeterministicRng::from_stream(WorldSeed(0xB020), RngDomain::Agent, seed);
+        let v_react = 1.0 + r.range_f32(-0.2, 0.2);
+        let v_swing = 1.0 + r.range_f32(-0.25, 0.25);
+        let v_settle = 1.0 + r.range_f32(-0.25, 0.25);
+        let v_lag = 1.0 + r.range_f32(-0.25, 0.25);
+        let d_comp = r.range_f32(-0.08, 0.08);
+        let v_lead = 1.0 + r.range_f32(-0.2, 0.2);
+        let v_wobble = 1.0 + r.range_f32(-0.2, 0.2);
+        Self {
+            reaction_ticks: (p.reaction_delay_ticks as f32 * v_react).round() as u64,
+            swing: (0.30 - 0.18 * t) * v_swing,
+            settle_s: (0.55 - 0.30 * t) * v_settle,
+            track_lag_s: (0.22 - 0.12 * t) * v_lag,
+            recoil_comp: 0.35 + 0.45 * t + d_comp,
+            lead_err: (0.35 - 0.20 * t) * v_lead,
+            wobble_rad: p.aim_spread_rad * 0.577 * v_wobble,
+        }
+        .clamped()
+    }
+
+    /// Every trait inside the human caps.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        Self {
+            reaction_ticks: self.reaction_ticks.max(HUMAN_MIN_REACTION_TICKS),
+            swing: self.swing.max(HUMAN_MIN_SWING),
+            settle_s: self.settle_s.max(HUMAN_MIN_SETTLE_S),
+            track_lag_s: self.track_lag_s.max(HUMAN_MIN_TRACK_LAG_S),
+            recoil_comp: self.recoil_comp.clamp(0.0, HUMAN_MAX_RECOIL_COMP),
+            lead_err: self.lead_err.max(HUMAN_MIN_LEAD_ERR),
+            wobble_rad: self.wobble_rad.max(HUMAN_MIN_WOBBLE_RAD),
+        }
+    }
+}
+
+/// One target being aimed at.
+#[derive(Copy, Clone, Debug)]
+struct Acquisition {
+    target: EntityId,
+    noticed: Tick,
+    reaction_ticks: u64,
+    engaged: Option<Tick>,
+    last_engageable: Option<Tick>,
+    turn_started: Option<Tick>,
+    /// The flick's (yaw, pitch) error when it was set, and since when it settles.
+    err0: (f32, f32),
+    err_from: Tick,
+    /// This acquisition's lead factor.
+    lead: f32,
+    /// The lagged (yaw, pitch) the aim follows.
+    tracked: (f32, f32),
+}
+
+/// What the aim does this tick.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct AimInput {
+    pub target: EntityId,
+    /// Where the bot aims from (its eye or its seat's gun).
+    pub eye: Vec3,
+    /// Where on the target it aims (the body).
+    pub target_pos: Vec3,
+    /// The target's velocity as the bot sees it (zero when not seen).
+    pub target_vel: Vec3,
+    /// The target is in live sight at full awareness (`ContactRecord::engageable`): the shot clock runs only then.
+    pub engageable: bool,
+    pub tick: Tick,
+    pub dt_seconds: f32,
+    pub suppression: f32,
+}
+
+/// The aim's answer.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct AimOutput {
+    pub dir: Vec3,
+    /// Reacted, settled for concealment, and on target within the fire cone.
+    pub ready: bool,
+    /// The angle between the aim and the target's body (no lead), radians.
+    pub error_rad: f32,
+}
+
+/// The aim's own counters (round BOT-20; telemetry).
+#[derive(Copy, Clone, Default, PartialEq, Debug)]
+pub struct AimStats {
+    pub acquisitions: u32,
+    pub flinches: u32,
+    pub shots: u32,
+    /// The reaction drawn for the current target, ticks.
+    pub reaction_ticks: u64,
+    /// The last tick's error, radians.
+    pub last_error_rad: f32,
+}
+
+fn yaw_pitch(d: Vec3) -> (f32, f32) {
+    let flat = (d.x * d.x + d.y * d.y).sqrt();
+    (d.y.det_atan2(d.x), d.z.det_atan2(flat))
+}
+
+fn from_yaw_pitch(yaw: f32, pitch: f32) -> Vec3 {
+    let c = pitch.det_cos();
+    Vec3::new(yaw.det_cos() * c, yaw.det_sin() * c, pitch.det_sin())
+}
+
+fn wrap_pi(mut a: f32) -> f32 {
+    while a > core::f32::consts::PI {
+        a -= core::f32::consts::TAU;
+    }
+    while a < -core::f32::consts::PI {
+        a += core::f32::consts::TAU;
+    }
+    a
+}
+
+/// The angle between two directions, radians.
+#[must_use]
+pub fn angle_between(a: Vec3, b: Vec3) -> f32 {
+    let (a, b) = (a.normalize_or_zero(), b.normalize_or_zero());
+    if a.length_sq() < 1e-9 || b.length_sq() < 1e-9 {
+        return 0.0;
+    }
+    a.dot(b).clamp(-1.0, 1.0).det_acos()
+}
+
+/// About normal, mean 0, deviation 1 (three uniform draws).
+fn normalish(rng: &mut DeterministicRng) -> f32 {
+    rng.range_f32(-1.0, 1.0) + rng.range_f32(-1.0, 1.0) + rng.range_f32(-1.0, 1.0)
+}
+
+/// Human-like aim (round BOT-20, ROADMAP 11.5): a reaction before the aim moves and before the first shot, a flick
+/// that misses by a share of its turn and settles, a lag in following a moving target, a lead that is off, a sway that
+/// drifts and never vanishes, recoil that is only partly taken out, a flinch when hit, and opening shots that scatter
+/// wider. The turn rate is capped. Every trait varies per bot and by skill inside the human caps.
 #[derive(Clone, Debug)]
 pub struct Aimer {
     pub profile: SkillProfile,
+    seed: u64,
+    traits: (SkillProfile, AimTraits),
     current_aim: Vec3,
-    tracked_target: Option<(EntityId, Tick)>,
-    /// The tracked target's concealment and its aim cost (round BOT-17): spread x `1 + spread_per * c`, settle
+    acq: Option<Acquisition>,
+    /// The sway's (yaw, pitch) random walk.
+    wobble: (f32, f32),
+    /// Recoil left in the aim (pitch, radians up).
+    recoil: f32,
+    /// The tracked target's concealment and its aim cost (round BOT-17): sway x `1 + spread_per * c`, settle
     /// `settle_s_per * c` seconds longer before the first shot.
     concealment: (f32, f32, f32),
+    stats: AimStats,
 }
 
 impl Aimer {
     pub fn new(profile: SkillProfile) -> Self {
+        Self::with_seed(profile, 0)
+    }
+
+    /// An aimer whose traits come from `seed` (one per bot) as well as from the profile's skill.
+    pub fn with_seed(profile: SkillProfile, seed: u64) -> Self {
+        let profile = profile.clamped_human_fair();
         Self {
-            profile: profile.clamped_human_fair(),
+            profile,
+            seed,
+            traits: (profile, AimTraits::derive(&profile, seed)),
             current_aim: Vec3::new(1.0, 0.0, 0.0),
-            tracked_target: None,
+            acq: None,
+            wobble: (0.0, 0.0),
+            recoil: 0.0,
             concealment: (0.0, 0.0, 0.0),
+            stats: AimStats::default(),
         }
     }
 
@@ -261,7 +474,28 @@ impl Aimer {
         Self::new(perf.to_skill_profile())
     }
 
-    /// The next tracked target's concealment `c` in `[0, 1]`: aim spread grows by `spread_per * c` (as a
+    /// This bot's aim traits at its current profile (re-drawn when the profile changes: a new difficulty or
+    /// momentum moves the band's centre; the seed keeps the bot's place in it).
+    pub fn traits(&mut self) -> AimTraits {
+        if self.traits.0 != self.profile {
+            self.traits = (self.profile, AimTraits::derive(&self.profile, self.seed));
+        }
+        self.traits.1
+    }
+
+    /// The aim's counters.
+    #[must_use]
+    pub const fn stats(&self) -> AimStats {
+        self.stats
+    }
+
+    /// Where the aim points now (what a tick that turns nothing keeps).
+    #[must_use]
+    pub const fn current(&self) -> Vec3 {
+        self.current_aim
+    }
+
+    /// The next tracked target's concealment `c` in `[0, 1]`: aim sway grows by `spread_per * c` (as a
     /// multiple), and the settle time before the first shot by `settle_s_per * c` seconds.
     pub fn set_target_concealment(&mut self, c: f32, spread_per: f32, settle_s_per: f32) {
         self.concealment = (
@@ -273,7 +507,7 @@ impl Aimer {
 
     /// Updates aim smoothly toward a non-combat look direction (e.g., movement heading).
     pub fn look_toward(&mut self, desired_dir: Vec3, dt_seconds: f32) -> Vec3 {
-        self.tracked_target = None;
+        self.acq = None;
         self.slew_toward(desired_dir, dt_seconds)
     }
 
@@ -281,15 +515,41 @@ impl Aimer {
     /// at `rate_rad_per_sec`, as a player in a turret scans, instead of staring where it last looked. It sees only
     /// what passes through its view cone, so it is never omniscient.
     pub fn sweep(&mut self, rate_rad_per_sec: f32, dt_seconds: f32) -> Vec3 {
-        self.tracked_target = None;
+        self.acq = None;
         let yaw = self.current_aim.y.det_atan2(self.current_aim.x)
             + rate_rad_per_sec * dt_seconds.max(0.0);
         self.current_aim = Vec3::new(yaw.det_cos(), yaw.det_sin(), 0.0);
         self.current_aim
     }
 
-    /// Tracks a hostile target with ballistic leading, slew-rate smoothing, reaction delay,
-    /// and suppression-scaled RNG jitter. Returns `(smoothed_aim_dir, ready_to_fire)`.
+    /// A round left the bot's weapon with `kick_rad` of recoil: what its compensation does not take out stays in
+    /// the aim (upwards) and recovers over [`RECOIL_RECOVER_S`].
+    pub fn note_shot(&mut self, kick_rad: f32) {
+        let comp = self.traits().recoil_comp;
+        self.recoil = (self.recoil + kick_rad.max(0.0) * (1.0 - comp)).min(0.15);
+        self.stats.shots = self.stats.shots.saturating_add(1);
+    }
+
+    /// The bot was hit: its aim is thrown off and settles again as after a flick.
+    pub fn flinch(&mut self, now: Tick, dt_seconds: f32, rng: &mut DeterministicRng) {
+        let tr = self.traits();
+        if let Some(a) = self.acq.as_mut()
+            && a.turn_started.is_some()
+        {
+            let el = now.0.saturating_sub(a.err_from.0) as f32 * dt_seconds.max(1e-4);
+            let left = (-el / tr.settle_s).det_exp();
+            let side = if rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
+            a.err0 = (
+                a.err0.0 * left + side * rng.range_f32(0.6, 1.0) * FLINCH_RAD,
+                a.err0.1 * left + rng.range_f32(-0.3, 0.8) * FLINCH_RAD,
+            );
+            a.err_from = now;
+            self.stats.flinches = self.stats.flinches.saturating_add(1);
+        }
+    }
+
+    /// Tracks a hostile target (kept for callers without the engagement flag: the target counts as engageable).
+    /// Returns `(aim_dir, ready_to_fire)`.
     #[allow(clippy::too_many_arguments)]
     pub fn track_target(
         &mut self,
@@ -302,72 +562,198 @@ impl Aimer {
         suppression: f32,
         rng: &mut DeterministicRng,
     ) -> (Vec3, bool) {
-        let first_seen = match self.tracked_target {
-            Some((id, t)) if id == target_id => t,
-            _ => {
-                self.tracked_target = Some((target_id, current_tick));
-                current_tick
-            }
-        };
-
-        // Velocity-based ballistic lead prediction.
-        let dist = my_pos.distance(target_pos);
-        let time_of_flight = (dist / self.profile.projectile_speed_mps.max(1.0)).min(1.5);
-        let predicted = target_pos + target_vel.scale(time_of_flight);
-        let ideal_dir = (predicted - my_pos).normalize_or_zero();
-
-        let slewed = self.slew_toward(ideal_dir, dt_seconds);
-
-        // Apply deterministic RNG spread scaled by skill + suppression, respecting human floor.
-        let eff = self.profile.clamped_human_fair();
-        let (conc, spread_per, settle_per) = self.concealment;
-        let spread = eff.aim_spread_rad * (1.0 + suppression * 2.0) * (1.0 + spread_per * conc);
-        let yaw_jitter = rng.range_f32(-spread, spread);
-        let cos_j = yaw_jitter.det_cos();
-        let sin_j = yaw_jitter.det_sin();
-        let jittered = Vec3::new(
-            slewed.x * cos_j - slewed.y * sin_j,
-            slewed.x * sin_j + slewed.y * cos_j,
-            slewed.z,
-        )
-        .normalize_or_zero();
-
-        let settle_ticks = (settle_per * conc / dt_seconds.max(1e-4)).round() as u64;
-        let reacted =
-            current_tick.0.saturating_sub(first_seen.0) >= eff.reaction_delay_ticks + settle_ticks;
-        let aligned = slewed.dot(ideal_dir) >= eff.fire_cone_cos;
-
-        (jittered, reacted && aligned)
+        let o = self.aim(
+            &AimInput {
+                target: target_id,
+                eye: my_pos,
+                target_pos,
+                target_vel,
+                engageable: true,
+                tick: current_tick,
+                dt_seconds,
+                suppression,
+            },
+            rng,
+        );
+        (o.dir, o.ready)
     }
 
+    /// One tick of aim at a target (round BOT-20).
+    pub fn aim(&mut self, i: &AimInput, rng: &mut DeterministicRng) -> AimOutput {
+        let tr = self.traits();
+        let eff = self.profile.clamped_human_fair();
+        let dt = i.dt_seconds.max(1e-4);
+        let now = i.tick;
+        if self.acq.map(|a| a.target) != Some(i.target) {
+            let span = 2 * REACTION_JITTER_TICKS + 1;
+            let jitter = (rng.next_u64() % span) as i64 - REACTION_JITTER_TICKS as i64;
+            let reaction =
+                (tr.reaction_ticks as i64 + jitter).max(HUMAN_MIN_REACTION_TICKS as i64) as u64;
+            let lead = (1.0 + normalish(rng) * tr.lead_err).clamp(0.0, 2.0);
+            self.acq = Some(Acquisition {
+                target: i.target,
+                noticed: now,
+                reaction_ticks: reaction,
+                engaged: None,
+                last_engageable: None,
+                turn_started: None,
+                err0: (0.0, 0.0),
+                err_from: now,
+                lead,
+                tracked: yaw_pitch(self.current_aim),
+            });
+            if self.stats.acquisitions == 0 {
+                // The hand sways from the start: the walk begins at a draw from its steady spread, not at zero.
+                self.wobble = (normalish(rng), normalish(rng));
+            }
+            self.stats.acquisitions = self.stats.acquisitions.saturating_add(1);
+            self.stats.reaction_ticks = reaction;
+        }
+        let Some(mut a) = self.acq else {
+            return AimOutput {
+                dir: self.current_aim,
+                ready: false,
+                error_rad: 0.0,
+            };
+        };
+
+        // The shot clock runs from full awareness; a target out of it for a while needs a new reaction.
+        let lapsed =
+            |t: Option<Tick>| t.is_some_and(|t| now.0.saturating_sub(t.0) > ENGAGE_GAP_TICKS);
+        if i.engageable {
+            if a.engaged.is_none() || lapsed(a.last_engageable) {
+                a.engaged = Some(now);
+            }
+            a.last_engageable = Some(now);
+        } else if lapsed(a.last_engageable) {
+            a.engaged = None;
+        }
+
+        let body = (i.target_pos - i.eye).normalize_or_zero();
+        let dist = i.eye.distance(i.target_pos);
+        let tof = (dist / eff.projectile_speed_mps.max(1.0)).min(1.5);
+        let predicted = i.target_pos + i.target_vel.scale(tof * a.lead);
+        let ideal = (predicted - i.eye).normalize_or_zero();
+        let (iy, ip) = yaw_pitch(ideal);
+
+        let (conc, spread_per, settle_per) = self.concealment;
+        let settle_ticks = (settle_per * conc / dt).round() as u64;
+        let turn_at = a.noticed.0 + a.reaction_ticks;
+        let fire_at = a
+            .engaged
+            .map(|e| (e.0 + a.reaction_ticks + settle_ticks).max(turn_at));
+
+        // Still reacting: the aim has not moved yet.
+        if now.0 < turn_at {
+            self.acq = Some(a);
+            let error_rad = angle_between(self.current_aim, body);
+            self.stats.last_error_rad = error_rad;
+            return AimOutput {
+                dir: self.current_aim,
+                ready: false,
+                error_rad,
+            };
+        }
+        if a.turn_started.is_none() {
+            // The flick: it misses by a share of the turn, overshooting more often than not.
+            let turn = angle_between(self.current_aim, ideal);
+            let mag = tr.swing * turn + tr.wobble_rad;
+            let (cy, _) = yaw_pitch(self.current_aim);
+            let dir = match wrap_pi(iy - cy) {
+                d if d.abs() < 1e-3 => {
+                    if rng.next_f32() < 0.5 {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                }
+                d => d.signum(),
+            };
+            let over = if rng.next_f32() < 0.65 { 1.0 } else { -0.6 };
+            a.err0 = (dir * over * mag, rng.range_f32(-0.4, 0.4) * mag);
+            a.err_from = now;
+            a.turn_started = Some(now);
+            a.tracked = (iy, ip);
+        }
+
+        // Follow the target's angle with a lag.
+        let k = 1.0 - (-dt / tr.track_lag_s).det_exp();
+        a.tracked = (
+            wrap_pi(a.tracked.0 + wrap_pi(iy - a.tracked.0) * k),
+            a.tracked.1 + (ip - a.tracked.1) * k,
+        );
+
+        // The flick's error settles; the sway drifts; recoil recovers.
+        let settle = (-(now.0.saturating_sub(a.err_from.0) as f32 * dt) / tr.settle_s).det_exp();
+        let opening = match fire_at {
+            Some(f) if now.0 >= f => {
+                let since = (now.0 - f) as f32 * dt;
+                1.0 + (OPENING_ERROR_MULT - 1.0) * (-since / OPENING_FADE_S).det_exp()
+            }
+            _ => OPENING_ERROR_MULT,
+        };
+        let sway = tr.wobble_rad
+            * (1.0 + i.suppression.clamp(0.0, 1.0) * 2.0)
+            * (1.0 + spread_per * conc)
+            * opening;
+        let th = 1.0 - (-dt / WOBBLE_TAU_S).det_exp();
+        let kick = (2.0 * th - th * th).sqrt();
+        self.wobble = (
+            self.wobble.0 * (1.0 - th) + kick * normalish(rng),
+            self.wobble.1 * (1.0 - th) + kick * normalish(rng),
+        );
+        self.recoil *= (-dt / RECOIL_RECOVER_S).det_exp();
+
+        let yaw = a.tracked.0 + a.err0.0 * settle + self.wobble.0 * sway;
+        let pitch = a.tracked.1 + a.err0.1 * settle + self.wobble.1 * sway * 0.7 + self.recoil;
+        let slewed = self.slew_toward(from_yaw_pitch(yaw, pitch), dt);
+
+        let reacted = fire_at.is_some_and(|f| now.0 >= f);
+        let aligned = slewed.dot(ideal) >= eff.fire_cone_cos;
+        self.acq = Some(a);
+        let error_rad = angle_between(slewed, body);
+        self.stats.last_error_rad = error_rad;
+        AimOutput {
+            dir: slewed,
+            ready: i.engageable && reacted && aligned,
+            error_rad,
+        }
+    }
+
+    /// Turns the aim toward `desired_dir` no faster than the profile's turn rate, in yaw and in pitch.
     fn slew_toward(&mut self, desired_dir: Vec3, dt_seconds: f32) -> Vec3 {
         let target = desired_dir.normalize_or_zero();
         if target.length_sq() < 1e-6 {
             return self.current_aim;
         }
-        let cur_yaw = self.current_aim.y.det_atan2(self.current_aim.x);
-        let tgt_yaw = target.y.det_atan2(target.x);
-        let mut diff = tgt_yaw - cur_yaw;
-        while diff > core::f32::consts::PI {
-            diff -= core::f32::consts::TAU;
-        }
-        while diff < -core::f32::consts::PI {
-            diff += core::f32::consts::TAU;
-        }
-
+        let (cy, cp) = yaw_pitch(self.current_aim);
+        let (ty, tp) = yaw_pitch(target);
         let max_rate = self
             .profile
             .max_turn_rate_rad_per_sec
             .clamp(1.0, HUMAN_MAX_TURN_RATE_RAD_PER_SEC);
         let max_step = max_rate * dt_seconds.max(1e-4);
-        let new_yaw = cur_yaw + diff.clamp(-max_step, max_step);
-        self.current_aim =
-            Vec3::new(new_yaw.det_cos(), new_yaw.det_sin(), target.z).normalize_or_zero();
+        let new_yaw = cy + wrap_pi(ty - cy).clamp(-max_step, max_step);
+        let new_pitch = cp + (tp - cp).clamp(-max_step, max_step);
+        self.current_aim = from_yaw_pitch(new_yaw, new_pitch).normalize_or_zero();
         self.current_aim
     }
 }
 
-/// Eye height above the soldier's feet (the host's position) by posture: standing, crouched, prone (round BOT-40).
+/// Rounds a bot fires before it pauses, by range (round BOT-20; Nemesis tuning): longer bursts close in, short
+/// ones far out, so recoil that is not taken out recovers between bursts.
+#[must_use]
+pub fn burst_for_range(dist_m: f32) -> u32 {
+    if dist_m <= 15.0 {
+        6
+    } else if dist_m <= 40.0 {
+        4
+    } else {
+        2
+    }
+}
+
+// Eye height above the soldier's feet (the host's position) by posture: standing, crouched, prone (round BOT-40).
 pub const EYE_HEIGHT_M: [f32; 3] = [1.6, 1.0, 0.35];
 /// Where a bot aims on a soldier, above its feet, by posture: the chest when standing, the upper body crouched, the
 /// back when prone (round BOT-40). Aiming along the feet-to-feet line put every shot at the shooter's eye height
@@ -426,6 +812,9 @@ impl WeaponReading {
 /// A magazine at or below this share of its capacity is reloaded when no enemy is in sight (round BOT-40).
 pub const TACTICAL_RELOAD_SHARE: f32 = 0.4;
 
+/// The default climb per round (about 0.7 degrees; round BOT-20, Nemesis tuning).
+pub const DEFAULT_RECOIL_KICK_RAD: f32 = 0.012;
+
 /// Tracks per-agent magazine ammo, reload timer, controlled burst/recoil pauses, and suppression.
 #[derive(Copy, Clone, Debug)]
 pub struct WeaponTracker {
@@ -445,6 +834,9 @@ pub struct WeaponTracker {
     /// The game's reading of the weapon in hand, when the host supplies one (round BOT-40): the magazine and the
     /// reload follow the game, not the default ten-round model.
     pub game: Option<WeaponReading>,
+    /// The aim's climb per round, radians (round BOT-20; Nemesis tuning until a host reads the weapon's own recoil):
+    /// the aimer takes out only its share of it ([`Aimer::note_shot`]).
+    pub recoil_kick_rad: f32,
 }
 
 impl Default for WeaponTracker {
@@ -461,6 +853,7 @@ impl Default for WeaponTracker {
             burst_pause_ticks: 6,
             suppression: 0.0,
             game: None,
+            recoil_kick_rad: DEFAULT_RECOIL_KICK_RAD,
         }
     }
 }
@@ -515,6 +908,17 @@ impl WeaponTracker {
         self.game = Some(r);
     }
 
+    /// The host stopped reading a weapon (round BOT-45b): the agent sat down in a vehicle seat without a gun of its
+    /// own, or the weapon was dropped. The last reading would otherwise stay: its magazine, emptied by the shots
+    /// this tracker counted, never refilled (a reload ends only on a new reading), so a seated bot never fired
+    /// again. Back to the default model, loaded, until the next reading.
+    pub fn forget_game(&mut self) {
+        if self.game.take().is_some() {
+            self.ammo_in_mag = self.mag_capacity;
+            self.reload_ticks_remaining = 0;
+        }
+    }
+
     /// A magazine worth topping up while no enemy is in sight (only with a game reading: the default model has no
     /// partial reload).
     #[must_use]
@@ -552,6 +956,7 @@ impl WeaponTracker {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use nemesis_core::RngDomain;
     use nemesis_proto::WorldSeed;
@@ -618,10 +1023,11 @@ mod tests {
         );
         assert!(!r_fire_t1, "recruit must not snap-fire on tick 1");
 
-        // Advance 15 ticks: elite acquires and opens fire faster than recruit.
+        // Elite acquires and opens fire faster than recruit. Round BOT-20: the aim no longer turns during the reaction,
+        // so a recruit (reaction ~0.4 s, then ~0.9 s for 180 degrees) needs more than the old 35 ticks.
         let mut elite_first_shot = None;
         let mut recruit_first_shot = None;
-        for t in 2..=35u64 {
+        for t in 2..=75u64 {
             let (_, ef) = elite.track_target(
                 target_id,
                 Vec3::ZERO,
@@ -853,6 +1259,36 @@ mod tests {
         assert!(inf.needs_reload());
     }
 
+    /// Round BOT-45b: a bot that sits down in a seat without a gun of its own loses its rifle's reading; the
+    /// tracker goes back to its own model, loaded. Before, the last reading stayed, its magazine ran down by the
+    /// shots counted in the seat and never refilled: MP_005's tank driver saw targets for minutes and never fired.
+    #[test]
+    fn a_forgotten_reading_reloads_the_default_model() {
+        let mut w = WeaponTracker::default();
+        w.sync(reading(1, 30, false));
+        assert!(w.try_fire());
+        w.cooldown_ticks = 0;
+        assert!(!w.try_fire(), "empty, waiting for the game's reload");
+        w.start_reload();
+        for _ in 0..200 {
+            w.tick_decay();
+        }
+        assert!(
+            !w.try_fire(),
+            "a game magazine is never refilled by the model"
+        );
+        w.forget_game();
+        assert!(w.game.is_none() && !w.is_reloading());
+        assert!(w.try_fire(), "the default model fires again");
+        // Nothing to forget: the default model is left as it is.
+        let mut d = WeaponTracker {
+            ammo_in_mag: 3,
+            ..WeaponTracker::default()
+        };
+        d.forget_game();
+        assert_eq!(d.ammo_in_mag, 3);
+    }
+
     /// Round BOT-40: a part-empty magazine is worth topping up (only with a game reading); a full one is not.
     #[test]
     fn tactical_reload_only_for_a_part_empty_game_magazine() {
@@ -911,5 +1347,268 @@ mod tests {
         }
         assert!((d.y.det_atan2(d.x) - 0.5).abs() < 1e-3, "{d:?}");
         assert!(d.z.abs() < 1e-6);
+    }
+
+    // --- Round BOT-20: human-like aim -------------------------------------------------------------------------
+
+    const DT: f32 = 1.0 / 30.0;
+
+    /// Per tick: (ready, error_rad, dir).
+    fn run_aim(
+        a: &mut Aimer,
+        rng: &mut DeterministicRng,
+        ticks: u64,
+        at: impl Fn(u64) -> (Vec3, Vec3, bool),
+    ) -> Vec<(bool, f32, Vec3)> {
+        run_aim_from(a, rng, 1, ticks, at)
+    }
+
+    /// Ticks `from ..= ticks` (the clock must not run backwards between calls).
+    fn run_aim_from(
+        a: &mut Aimer,
+        rng: &mut DeterministicRng,
+        from: u64,
+        ticks: u64,
+        at: impl Fn(u64) -> (Vec3, Vec3, bool),
+    ) -> Vec<(bool, f32, Vec3)> {
+        (from..=ticks)
+            .map(|t| {
+                let (pos, vel, engageable) = at(t);
+                let o = a.aim(
+                    &AimInput {
+                        target: EntityId::new(5, 0),
+                        eye: Vec3::ZERO,
+                        target_pos: pos,
+                        target_vel: vel,
+                        engageable,
+                        tick: Tick(t),
+                        dt_seconds: DT,
+                        suppression: 0.0,
+                    },
+                    rng,
+                );
+                (o.ready, o.error_rad, o.dir)
+            })
+            .collect()
+    }
+
+    fn mean(v: impl Iterator<Item = f32>) -> f32 {
+        let (s, n) = v.fold((0.0, 0), |(s, n), x| (s + x, n + 1));
+        if n == 0 { 0.0 } else { s / n as f32 }
+    }
+
+    fn median_u64(mut v: Vec<u64>) -> u64 {
+        v.sort_unstable();
+        v[v.len() / 2]
+    }
+
+    #[test]
+    fn aim_traits_vary_per_bot_and_by_skill_inside_the_caps() {
+        let by_tier = |tier: SkillTier| -> Vec<AimTraits> {
+            (0..32u64)
+                .map(|s| AimTraits::derive(&tier.profile(), s))
+                .collect()
+        };
+        let recruit = by_tier(SkillTier::Recruit);
+        let regular = by_tier(SkillTier::Regular);
+        let elite = by_tier(SkillTier::Elite);
+        let react = |v: &[AimTraits]| median_u64(v.iter().map(|t| t.reaction_ticks).collect());
+        assert!(react(&elite) < react(&regular) && react(&regular) < react(&recruit));
+        // Two bots of one difficulty do not aim alike.
+        let distinct: std::collections::BTreeSet<u64> =
+            regular.iter().map(|t| t.reaction_ticks).collect();
+        assert!(distinct.len() >= 3, "{distinct:?}");
+        let settle: Vec<f32> = regular.iter().map(|t| t.settle_s).collect();
+        let spread = settle.iter().copied().fold(0.0f32, f32::max)
+            - settle.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(spread > 0.1, "{spread}");
+        // Every skill, form and momentum, every seed: inside the caps (adaptive difficulty cannot leave them).
+        for s in 0..=10 {
+            for form in [-1.0, 0.0, 1.0] {
+                let mut p = AgentPerformanceProfile::new(s as f32 / 10.0, 1.0, form);
+                p.add_momentum(1.0);
+                for seed in 0..16 {
+                    let t = AimTraits::derive(&p.to_skill_profile(), seed);
+                    assert!(t.reaction_ticks >= HUMAN_MIN_REACTION_TICKS);
+                    assert!(t.swing >= HUMAN_MIN_SWING);
+                    assert!(t.settle_s >= HUMAN_MIN_SETTLE_S);
+                    assert!(t.track_lag_s >= HUMAN_MIN_TRACK_LAG_S);
+                    assert!(t.recoil_comp <= HUMAN_MAX_RECOIL_COMP);
+                    assert!(t.lead_err >= HUMAN_MIN_LEAD_ERR);
+                    assert!(t.wobble_rad >= HUMAN_MIN_WOBBLE_RAD);
+                }
+            }
+        }
+        // Even a hand-built superhuman profile is held to them.
+        let sup = SkillProfile {
+            reaction_delay_ticks: 0,
+            max_turn_rate_rad_per_sec: 99.0,
+            aim_spread_rad: 0.0,
+            projectile_speed_mps: 900.0,
+            fire_cone_cos: 1.0,
+        };
+        let t = AimTraits::derive(&sup, 1);
+        assert!(
+            t.reaction_ticks >= HUMAN_MIN_REACTION_TICKS && t.wobble_rad >= HUMAN_MIN_WOBBLE_RAD
+        );
+    }
+
+    #[test]
+    fn the_first_shot_waits_for_full_awareness_then_the_reaction() {
+        let mut rng = DeterministicRng::from_stream(WorldSeed(20), RngDomain::Agent, 0);
+        let mut a = Aimer::with_seed(SkillTier::Elite.profile(), 4);
+        // Noticed at tick 1 straight ahead, engageable only from tick 30.
+        let tr = run_aim(&mut a, &mut rng, 90, |t| {
+            (Vec3::new(25.0, 0.0, 0.0), Vec3::ZERO, t >= 30)
+        });
+        let first = tr
+            .iter()
+            .position(|x| x.0)
+            .map(|i| i as u64 + 1)
+            .expect("fires");
+        assert!(
+            first >= 30 + HUMAN_MIN_REACTION_TICKS,
+            "the reaction runs from full awareness: {first}"
+        );
+        assert!(first <= 30 + 12, "{first}");
+    }
+
+    #[test]
+    fn a_flick_misses_by_a_share_of_its_turn_and_settles_but_never_to_zero() {
+        let (mut early, mut late, mut min_late) = (Vec::new(), Vec::new(), f32::INFINITY);
+        for seed in 0..24u64 {
+            let mut rng = DeterministicRng::from_stream(WorldSeed(21), RngDomain::Agent, seed);
+            let mut a = Aimer::with_seed(SkillTier::Veteran.profile(), seed);
+            // 90 degrees to the left.
+            let tr = run_aim(&mut a, &mut rng, 150, |_| {
+                (Vec3::new(0.0, 30.0, 0.0), Vec3::ZERO, true)
+            });
+            let first = tr.iter().position(|x| x.0).expect("fires");
+            early.push(tr[first].1);
+            late.extend(tr[120..].iter().map(|x| x.1));
+            min_late = min_late.min(tr[120..].iter().map(|x| x.1).fold(f32::INFINITY, f32::min));
+        }
+        let (e, l) = (mean(early.into_iter()), mean(late.into_iter()));
+        assert!(e > l * 1.5, "the flick's error settles: {e} -> {l}");
+        assert!(l > HUMAN_MIN_WOBBLE_RAD * 0.3, "never a laser: {l}");
+        assert!(min_late > 0.0);
+    }
+
+    #[test]
+    fn a_strafing_target_is_tracked_with_lag() {
+        let run = |speed: f32| {
+            let mut errs = Vec::new();
+            for seed in 0..16u64 {
+                let mut rng = DeterministicRng::from_stream(WorldSeed(22), RngDomain::Agent, seed);
+                let mut a = Aimer::with_seed(SkillTier::Regular.profile(), seed);
+                let tr = run_aim(&mut a, &mut rng, 150, |t| {
+                    // side to side every 1.5 s, 15 m out
+                    let phase = (t / 45) % 2 == 0;
+                    let v = Vec3::new(0.0, if phase { speed } else { -speed }, 0.0);
+                    let y = if phase {
+                        (t % 45) as f32
+                    } else {
+                        45.0 - (t % 45) as f32
+                    } * speed
+                        * DT;
+                    (Vec3::new(15.0, y, 0.0), v, true)
+                });
+                errs.extend(tr[60..].iter().map(|x| x.1));
+            }
+            mean(errs.into_iter())
+        };
+        let (still, strafing) = (run(0.0), run(6.0));
+        assert!(strafing > still * 1.15, "{still} -> {strafing}");
+    }
+
+    #[test]
+    fn the_turn_rate_is_capped_every_tick() {
+        let mut rng = DeterministicRng::from_stream(WorldSeed(23), RngDomain::Agent, 0);
+        let mut a = Aimer::with_seed(SkillTier::Elite.profile(), 1);
+        let tr = run_aim(&mut a, &mut rng, 240, |t| {
+            // the target jumps round the bot every second
+            let ang = (t / 30) as f32 * 2.3;
+            (
+                Vec3::new(ang.det_cos() * 15.0, ang.det_sin() * 15.0, 2.0),
+                Vec3::ZERO,
+                true,
+            )
+        });
+        let cap = HUMAN_MAX_TURN_RATE_RAD_PER_SEC * DT * 2.0f32.sqrt() + 1e-3;
+        for w in tr.windows(2) {
+            let step = angle_between(w[0].2, w[1].2);
+            assert!(step <= cap, "{step} > {cap}");
+        }
+    }
+
+    #[test]
+    fn recoil_is_only_partly_taken_out_and_recovers() {
+        let mut rng = DeterministicRng::from_stream(WorldSeed(24), RngDomain::Agent, 0);
+        let mut a = Aimer::with_seed(SkillTier::Elite.profile(), 2);
+        let at = |_| (Vec3::new(30.0, 0.0, 0.0), Vec3::ZERO, true);
+        let before = run_aim(&mut a, &mut rng, 60, at);
+        let pitch0 = mean(before[40..].iter().map(|x| x.2.z));
+        for _ in 0..8 {
+            a.note_shot(0.05);
+        }
+        let after = run_aim_from(&mut a, &mut rng, 61, 61, at);
+        assert!(
+            after[0].2.z > pitch0 + 0.03,
+            "the climb stays in the aim: {pitch0} -> {}",
+            after[0].2.z
+        );
+        let rec = run_aim_from(&mut a, &mut rng, 62, 121, at);
+        assert!(rec[59].2.z < after[0].2.z - 0.01, "and recovers");
+    }
+
+    #[test]
+    fn opening_shots_scatter_wider_than_settled_ones() {
+        let (mut first, mut later) = (Vec::new(), Vec::new());
+        for seed in 0..48u64 {
+            let mut rng = DeterministicRng::from_stream(WorldSeed(25), RngDomain::Agent, seed);
+            let mut a = Aimer::with_seed(SkillTier::Regular.profile(), seed);
+            // already looking at it: no flick, only the opening sway
+            let tr = run_aim(&mut a, &mut rng, 120, |_| {
+                (Vec3::new(30.0, 0.0, 0.0), Vec3::ZERO, true)
+            });
+            let f = tr.iter().position(|x| x.0).expect("fires");
+            first.push(tr[f].1);
+            later.extend(tr[f + 45..].iter().map(|x| x.1));
+        }
+        let (f, l) = (mean(first.into_iter()), mean(later.into_iter()));
+        assert!(f > l * 1.2, "first-shot fairness: {f} vs {l}");
+    }
+
+    #[test]
+    fn a_hit_makes_the_bot_flinch() {
+        let mut rng = DeterministicRng::from_stream(WorldSeed(26), RngDomain::Agent, 0);
+        let mut a = Aimer::with_seed(SkillTier::Elite.profile(), 3);
+        let at = |_| (Vec3::new(30.0, 0.0, 0.0), Vec3::ZERO, true);
+        let tr = run_aim(&mut a, &mut rng, 90, at);
+        let settled = mean(tr[60..].iter().map(|x| x.1));
+        a.flinch(Tick(91), DT, &mut rng);
+        assert_eq!(a.stats().flinches, 1);
+        let mut rng2 = rng.clone();
+        let o = a.aim(
+            &AimInput {
+                target: EntityId::new(5, 0),
+                eye: Vec3::ZERO,
+                target_pos: Vec3::new(30.0, 0.0, 0.0),
+                target_vel: Vec3::ZERO,
+                engageable: true,
+                tick: Tick(93),
+                dt_seconds: DT,
+                suppression: 0.0,
+            },
+            &mut rng2,
+        );
+        assert!(o.error_rad > settled, "{settled} -> {}", o.error_rad);
+    }
+
+    #[test]
+    fn bursts_shorten_with_range() {
+        assert!(burst_for_range(8.0) > burst_for_range(30.0));
+        assert!(burst_for_range(30.0) > burst_for_range(80.0));
+        assert!(burst_for_range(80.0) >= 1);
     }
 }

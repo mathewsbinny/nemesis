@@ -49,7 +49,7 @@ The [documentation home](docs/README.md) lists every page. Start with:
 - [Bot behaviour](docs/reference/behaviour.md)
 - [Architecture](docs/explanation/architecture.md)
 
-[CHANGELOG.md](CHANGELOG.md) lists the protocol versions (currently 0.4); [ROADMAP.md](ROADMAP.md) lists what is
+[CHANGELOG.md](CHANGELOG.md) lists the protocol versions (currently 0.5); [ROADMAP.md](ROADMAP.md) lists what is
 built and what is next; [CONTRIBUTING.md](CONTRIBUTING.md) explains the checks.
 
 ## Acknowledgements
