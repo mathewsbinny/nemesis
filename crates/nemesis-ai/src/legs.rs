@@ -68,6 +68,9 @@ pub struct LegStats {
     pub dismounts: u32,
     pub legs_done: u32,
     pub failures: u32,
+    /// Plans the backend deferred to a later tick (`PlanError::WorkLimit`: its search budget ran out; round
+    /// BOT-PERF-1). Asked again the next tick.
+    pub deferred: u32,
     /// Why the last failed plan failed.
     pub last_failure: Option<PlanError>,
     /// Mounts that timed out (the host did not seat the agent).
@@ -535,6 +538,14 @@ impl LegExecutor {
                 self.leg = 0;
                 self.enter_leg(nav, a, now);
                 Ok(())
+            }
+            Err(PlanError::WorkLimit) => {
+                // The backend's search budget ran out (round BOT-PERF-1: a host spreads long searches over ticks and
+                // keeps this one): ask again next tick, where it goes on. Not a failure.
+                self.stats.deferred += 1;
+                self.phase = LegPhase::Idle;
+                self.retry_at = Tick(now.0 + 1);
+                Err(PlanError::WorkLimit)
             }
             Err(e) => {
                 self.stats.failures += 1;
@@ -1573,6 +1584,8 @@ mod tests {
     #[derive(Debug, Default)]
     struct BreachWorld {
         plans: u32,
+        /// Plans answered `WorkLimit` first (a backend spreading its search over ticks).
+        defer: u32,
     }
 
     impl NavWorld for BreachWorld {
@@ -1593,6 +1606,10 @@ mod tests {
             req: &NavPlanRequest,
             _cost: &dyn CostOverlay,
         ) -> Result<NavPlan, PlanError> {
+            if self.defer > 0 {
+                self.defer -= 1;
+                return Err(PlanError::WorkLimit);
+            }
             self.plans += 1;
             let NavStart::Foot(start) = req.start else {
                 return Err(PlanError::Unsupported);
@@ -1623,6 +1640,36 @@ mod tests {
                 made_at: req.now,
             })
         }
+    }
+
+    #[test]
+    fn a_deferred_plan_is_asked_again_next_tick_and_is_no_failure() {
+        // Round BOT-PERF-1: a backend whose search budget ran out answers WorkLimit; the executor asks again the
+        // next tick (not after plan_retry_ticks) and counts no failure.
+        let mut nav = BreachWorld { plans: 0, defer: 3 };
+        let mut ex = LegExecutor::default();
+        let a = LegAgent {
+            agent: AgentId::new(0, 0),
+            entity: EntityId::new(0, 0),
+            faction: FactionId(1),
+            pos: Vec3::new(0.0, 0.0, 0.0),
+            vel: Vec3::ZERO,
+            yaw: 0.0,
+            in_vehicle: false,
+            profile: NavAgentProfile::default(),
+        };
+        let goal = Vec3::new(10.0, 0.0, 0.0);
+        for t in 1..=4u64 {
+            let mut out = AgentIntents::default();
+            let _ = ex.tick(&mut nav, &a, Some(goal), Tick(t), &NoOverlay, &mut out);
+        }
+        assert_eq!(
+            (nav.plans, ex.stats.deferred, ex.stats.failures),
+            (1, 3, 0),
+            "{:?}",
+            ex.stats
+        );
+        assert!(ex.plan().is_some());
     }
 
     #[test]
