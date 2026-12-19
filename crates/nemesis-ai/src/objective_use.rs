@@ -263,7 +263,8 @@ fn stand_point(
         // 106 again, 1.3 m off through the wall, 2.2 m where the walk ended)
         if let Some(g) = ground(spot)
             && flat(g, point.position) + t.arrive_slack_m
-                <= t.near_m.min(flat_reach(r, g.z - point.position.z, t.radius_margin_m) + 0.5)
+                <= t.near_m
+                    .min(flat_reach(r, g.z - point.position.z, t.radius_margin_m) + 0.5)
         {
             return g;
         }
@@ -293,6 +294,12 @@ impl UseBoard {
     /// The agent holding the claim on `zone`.
     pub fn claimant(&self, zone: ZoneId) -> Option<AgentId> {
         self.claims.get(&zone).map(|c| c.agent)
+    }
+
+    /// Where the claimant of `zone` stands to use it (chosen at its first step on the claim) and whether it is
+    /// holding the input now; for logs and tests.
+    pub fn claim_state(&self, zone: ZoneId) -> Option<(AgentId, Option<Vec3>, bool)> {
+        self.claims.get(&zone).map(|c| (c.agent, c.stand, c.using))
     }
 
     fn expire(&mut self, now_s: f32) {

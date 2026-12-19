@@ -204,7 +204,9 @@ can give it more than the wire protocol carries:
 ### `NavWorld` (`crates/nemesis-nav/src/world.rs`)
 - Required: `is_traversable` and `find_path`. Every other method has a default that reports "unsupported", so any
   `NavBackend` is a valid world through `BackendWorld`.
-- Optional: `capabilities`, `nearest`, `raycast`, `plan` (multimodal legs: foot, swim, parachute, ground, boat,
+- Optional: `capabilities`, `nearest`, `raycast`, `posture_at` (the lowest posture a place leaves room for:
+  `NavPosture::Crouch` / `Prone` under a low ceiling; a bot on foot takes it there and on the next 0.8 m of its
+  way; default `Stand`), `plan` (multimodal legs: foot, swim, parachute, ground, boat,
   helicopter, plane), `refine_leg`, `check_plan`, `release_plan`, `reserve_seat`, `release_seat`, `observe`,
   `apply_event`, `version`, and the tactical queries `cover`, `visible`, `exposure`, `perches`, `perch_valid`,
   `lanes` and `avoid`.

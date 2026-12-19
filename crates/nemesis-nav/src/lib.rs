@@ -22,6 +22,7 @@ pub use steering::{PathFollower, blend_steering, compute_separation};
 pub use world::{
     BackendWorld, CostOverlay, LegMode, LegTransition, LegWaypoint, ModeSet, NavAgentProfile,
     NavCaps, NavChange, NavCover, NavCoverQuery, NavEvent, NavLane, NavLeg, NavPerch, NavPlan,
-    NavPlanRequest, NavStart, NavVehicleState, NavWorld, NoOverlay, PerchQuery, PerchRole,
-    PlanError, PlanId, ReplanReason, SeatRole, WaypointAction, WorldAsBackend, nav_event_kind,
+    NavPlanRequest, NavPosture, NavStart, NavVehicleState, NavWorld, NoOverlay, PerchQuery,
+    PerchRole, PlanError, PlanId, ReplanReason, SeatRole, WaypointAction, WorldAsBackend,
+    nav_event_kind,
 };

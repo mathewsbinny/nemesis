@@ -677,6 +677,18 @@ impl PayloadReader<'_> {
     }
 }
 
+/// The posture a place on the navigation surface needs (see [`NavWorld::posture_at`]).
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
+pub enum NavPosture {
+    /// Room to stand.
+    #[default]
+    Stand,
+    /// A ceiling too low to stand under: crouch.
+    Crouch,
+    /// A ceiling too low to crouch under: go prone.
+    Prone,
+}
+
 /// The multi-domain navigation contract (see the module documentation).
 pub trait NavWorld: core::fmt::Debug {
     /// Whether `point` is traversable for `domain`.
@@ -704,6 +716,13 @@ pub trait NavWorld: core::fmt::Debug {
     /// A straight move on the navigation surface: `None` if clear (or unsupported), else where it stops.
     fn raycast(&self, _from: Vec3, _to: Vec3, _domain: LocomotionDomain) -> Option<Vec3> {
         None
+    }
+
+    /// The lowest posture the surface at `point` leaves room for (round BOT-PERF-2): [`NavPosture::Crouch`] under a
+    /// ceiling too low to stand, [`NavPosture::Prone`] under one too low to crouch. [`NavPosture::Stand`] where
+    /// standing fits, off the surface, or when the backend does not know.
+    fn posture_at(&self, _point: Vec3, _domain: LocomotionDomain) -> NavPosture {
+        NavPosture::Stand
     }
 
     /// A multimodal plan (the first leg refined). The backend keeps the plan (for [`Self::refine_leg`] and

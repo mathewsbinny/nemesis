@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use nemesis_core::{AgentController, AgentRecord, DeterministicRng, SpatialProxy, WorldView};
 use nemesis_nav::{
     AreaBlocks, BLOCKED_COST, CostOverlay, LegMode, LegTransition, NavAgentProfile, NavBackend,
-    NavEvent, NavGrid2D, NavLeg, NavMesh, NavPerch, NavVehicleState, NavWorld, PathFollower,
-    PerchRole, PlanError, SeatRole, blend_steering, compute_separation,
+    NavEvent, NavGrid2D, NavLeg, NavMesh, NavPerch, NavPosture, NavVehicleState, NavWorld,
+    PathFollower, PerchRole, PlanError, SeatRole, blend_steering, compute_separation,
 };
 use nemesis_proto::{
     Aabb, AgentCommand, AgentId, CommandNodeId, EntityId, EntityStateFlags, FactionId,
@@ -310,6 +310,21 @@ pub struct NavAgentStatus {
     pub lane: Option<(ApproachSlot, u32)>,
     /// The goal the leg executor last planned for.
     pub goal: Option<Vec3>,
+}
+
+/// How far ahead on its way a walking bot looks for a ceiling too low to stand under, metres (round BOT-PERF-2): a
+/// stride and a half, so it is down before its head reaches the edge.
+pub const CEILING_LOOKAHEAD_M: f32 = 0.8;
+/// The spacing of those looks, metres.
+pub const CEILING_STEP_M: f32 = 0.2;
+
+/// The lower of two postures (prone below crouch below stand).
+fn lower_posture(a: NavPosture, b: NavPosture) -> NavPosture {
+    match (a, b) {
+        (NavPosture::Prone, _) | (_, NavPosture::Prone) => NavPosture::Prone,
+        (NavPosture::Crouch, _) | (_, NavPosture::Crouch) => NavPosture::Crouch,
+        _ => NavPosture::Stand,
+    }
 }
 
 /// How long an objective no squad member could find a path to stays out of its team's plans, seconds (doubled on
@@ -3924,6 +3939,45 @@ impl AgentController for TacticalAgentManager {
                 intents.aim.aim_dir = st.aimer.look_toward(toward, world.dt_seconds);
             }
             intents.engagement.interact = press;
+        }
+
+        // Low ceilings (round BOT-PERF-2): on foot, where the surface under the bot or a step ahead on its way leaves
+        // no room to stand (the backend's crouch-only and prone-only places), it crouches (goes prone) and does not
+        // sprint; standing, a soldier stops at the ceiling's edge (MP_012GR: the only way from the east to M-COM 106
+        // is a crouch-high gap, and attackers stood at its mouth until their claims ran out).
+        if domain == LocomotionDomain::Foot
+            && !in_vehicle
+            && let Some(w) = self.nav_world.as_deref()
+        {
+            // under the bot, then every CEILING_STEP_M ahead (a crouch-high gap can be a wall's thickness wide)
+            let d = intents.locomotion.move_dir;
+            let dir = Vec3::new(d.x, d.y, 0.0).normalize_or_zero();
+            let steps = if intents.locomotion.desired_speed > 0.1 && dir.length_sq() > 0.5 {
+                (CEILING_LOOKAHEAD_M / CEILING_STEP_M).round() as usize
+            } else {
+                0
+            };
+            let need = (0..=steps)
+                .map(|k| {
+                    w.posture_at(
+                        my_pos + dir.scale(k as f32 * CEILING_STEP_M),
+                        LocomotionDomain::Foot,
+                    )
+                })
+                .fold(NavPosture::Stand, lower_posture);
+            match need {
+                NavPosture::Stand => {}
+                NavPosture::Crouch => {
+                    intents.locomotion.crouch = true;
+                    intents.locomotion.prone = false;
+                    intents.locomotion.sprint = false;
+                }
+                NavPosture::Prone => {
+                    intents.locomotion.crouch = false;
+                    intents.locomotion.prone = true;
+                    intents.locomotion.sprint = false;
+                }
+            }
         }
 
         // The move direction turns like a stick (round BOT-22): no snaps on foot. Stuck escapes, jumps, climbs and
