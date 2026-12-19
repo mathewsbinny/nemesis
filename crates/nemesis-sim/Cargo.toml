@@ -11,6 +11,8 @@ nemesis-proto = { path = "../nemesis-proto" }
 nemesis-core = { path = "../nemesis-core" }
 # The shared game rules publish what the HUD shows through the agents' manager (round SIM-1).
 nemesis-ai = { path = "../nemesis-ai" }
+# The vehicles' seat events and the synthetic navigation world (round NM-AAA-5).
+nemesis-nav = { path = "../nemesis-nav" }
 
 [dev-dependencies]
 nemesis-nav = { path = "../nemesis-nav", features = ["conformance"] }

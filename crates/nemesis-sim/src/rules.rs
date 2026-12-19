@@ -341,6 +341,10 @@ pub struct RushTuning {
     pub fuse_s: f32,
     /// The attackers' tickets go back to their start when a stage falls.
     pub refill_per_stage: bool,
+    /// The user must see the objective (a clear line from 1 m over the feet to it; round NM-AAA-5): no arming
+    /// through a wall, as in the game, where the use test runs from the soldier's side of the wall. Off by default
+    /// (the scenarios recorded before).
+    pub use_needs_line: bool,
 }
 
 impl Default for RushTuning {
@@ -353,6 +357,7 @@ impl Default for RushTuning {
             defuse_hold_s: 5.0,
             fuse_s: 8.0,
             refill_per_stage: true,
+            use_needs_line: false,
         }
     }
 }
@@ -452,11 +457,14 @@ impl Rush {
                 continue;
             }
             let idx = cmd.entity_id.index();
-            let Some(i) = self
-                .mcoms
-                .iter()
-                .position(|c| self.usable(c, e.faction, e.transform.position, cmd.aim_dir))
-            else {
+            let Some(i) = self.mcoms.iter().position(|c| {
+                self.usable(c, e.faction, e.transform.position, cmd.aim_dir)
+                    && (!self.tuning.use_needs_line
+                        || arena.line_clear(
+                            e.transform.position + Vec3::new(0.0, 0.0, 1.0),
+                            c.position + Vec3::new(0.0, 0.0, 0.5),
+                        ))
+            }) else {
                 continue;
             };
             held_now.push(idx);

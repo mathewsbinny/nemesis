@@ -7,6 +7,9 @@
 //! - [`SimArena::with_body`]: stance and sprint kinematics with transition times ([`BodyTuning`]).
 //!
 //! Every entity's [`AgentMetrics`] and every [`Kill`] are counted in all models.
+//!
+//! Vehicles (round NM-AAA-5, [`SimArena::spawn_vehicle`]) are opt-in too: hulls with a yaw of their own driven by the
+//! driver's axes, footprints that collide, seats mounted and left by `SeatCommand`s (see [`crate::vehicle`]).
 
 use nemesis_proto::fmath::DetMath;
 use std::collections::BTreeMap;
@@ -24,6 +27,9 @@ use crate::combat::{
 };
 use crate::metrics::{AgentMetrics, Kill};
 use crate::terrain::Terrain;
+use crate::vehicle::{SeatLayout, SimVehicle, VehicleKind, YawReport, craft_step, ground_step};
+use nemesis_nav::{NavEvent, NavPosture};
+use nemesis_proto::{SeatCommand, VehicleControlAxes};
 
 /// An entity's stance kinematics (used with [`BodyTuning`]).
 #[derive(Copy, Clone, PartialEq, Default, Debug)]
@@ -110,6 +116,16 @@ pub struct SimArena {
     combat: CombatModel,
     body: Option<BodyTuning>,
     kills: Vec<Kill>,
+    /// Vehicles by their entity (round NM-AAA-5); empty in every scenario before it.
+    vehicles: BTreeMap<EntityId, SimVehicle>,
+    /// Seated agents: agent entity -> vehicle.
+    riders: BTreeMap<EntityId, EntityId>,
+    yaw_report: YawReport,
+    /// Places a soldier fits only crouched or prone (round NM-AAA-5): standing there refuses the move, as the
+    /// game's capsule does under a low ceiling.
+    ceilings: Vec<(Aabb, NavPosture)>,
+    /// Moves refused by a ceiling, all entities.
+    pub ceiling_stops: u32,
 }
 
 impl SimArena {
@@ -128,6 +144,11 @@ impl SimArena {
             combat: CombatModel::Fixed,
             body: None,
             kills: Vec::new(),
+            vehicles: BTreeMap::new(),
+            riders: BTreeMap::new(),
+            yaw_report: YawReport::Hull,
+            ceilings: Vec::new(),
+            ceiling_stops: 0,
         }
     }
 
@@ -347,6 +368,388 @@ impl SimArena {
         }
     }
 
+    /// Removes an obstacle (a wall destroyed) and queues its delta.
+    pub fn remove_obstacle(&mut self, id: ObstacleId) {
+        if self.obstacles.remove(&id).is_some() {
+            self.pending_obstacle_deltas.push(ObstacleDelta::Remove(id));
+        }
+    }
+
+    /// The obstacles still standing.
+    pub fn obstacle_count(&self) -> usize {
+        self.obstacles.len()
+    }
+
+    /// A place a soldier fits only in `posture` (round NM-AAA-5): standing in it refuses the move, crouching under a
+    /// prone-only one too, as the game's soldier capsule stops under a low ceiling.
+    pub fn add_ceiling(&mut self, area: Aabb, posture: NavPosture) {
+        self.ceilings.push((area, posture));
+    }
+
+    /// Which heading seated agents report (round NM-AAA-5; [`YawReport::Hull`] by default).
+    pub fn set_yaw_report(&mut self, report: YawReport) {
+        self.yaw_report = report;
+    }
+
+    /// Spawns a vehicle (round NM-AAA-5): an entity of the vehicle's domain, not autonomous, turned to `yaw_rad`.
+    pub fn spawn_vehicle(
+        &mut self,
+        faction: FactionId,
+        mut kind: VehicleKind,
+        layout: SeatLayout,
+        position: Vec3,
+        yaw_rad: f32,
+        max_health: f32,
+    ) -> EntityId {
+        let position = match kind {
+            VehicleKind::Ground(_) => self.on_ground(position),
+            _ => position,
+        };
+        match &mut kind {
+            VehicleKind::Heli(h) => {
+                h.st.pos = position;
+                h.st.yaw = yaw_rad;
+            }
+            VehicleKind::Boat(b) => {
+                b.st.pos = position;
+                b.st.yaw = yaw_rad;
+            }
+            VehicleKind::Ground(_) => {}
+        }
+        let v = SimVehicle::new(EntityId::new(0, 0), kind, layout);
+        let domain = v.domain();
+        let id = self.spawn_entity(faction, domain, position, max_health, false);
+        self.set_yaw(id, yaw_rad);
+        self.vehicles.insert(id, SimVehicle { id, ..v });
+        id
+    }
+
+    /// A vehicle.
+    pub fn vehicle(&self, id: EntityId) -> Option<&SimVehicle> {
+        self.vehicles.get(&id)
+    }
+
+    /// A vehicle, to change (a scripted host: its craft model, its seats).
+    pub fn vehicle_mut(&mut self, id: EntityId) -> Option<&mut SimVehicle> {
+        self.vehicles.get_mut(&id)
+    }
+
+    /// Every vehicle, by entity.
+    pub fn vehicles(&self) -> impl Iterator<Item = &SimVehicle> {
+        self.vehicles.values()
+    }
+
+    /// The vehicle and seat an agent sits in.
+    pub fn seat_of(&self, who: EntityId) -> Option<(EntityId, u8)> {
+        let v = *self.riders.get(&who)?;
+        Some((v, self.vehicles.get(&v)?.seat_of(who)?))
+    }
+
+    /// Seats an agent at once, wherever it is (the host's own seating: a spawn in the vehicle, the game's
+    /// ChangeVehicle). `false` if the seat is taken or there is no such seat.
+    pub fn seat_now(&mut self, who: EntityId, vehicle: EntityId, seat: u8) -> bool {
+        if self.riders.contains_key(&who) {
+            return false;
+        }
+        let Some(v) = self.vehicles.get_mut(&vehicle) else {
+            return false;
+        };
+        let Some(slot) = v.seats.get_mut(seat as usize) else {
+            return false;
+        };
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(who);
+        v.metrics.mounts += 1;
+        let domain = v.domain();
+        let Some(vt) = self.entities.get(&vehicle).map(|e| e.transform) else {
+            return false;
+        };
+        self.riders.insert(who, vehicle);
+        if let Some(e) = self.entities.get_mut(&who) {
+            e.flags.0 |= EntityStateFlags::IN_VEHICLE.0;
+            e.domain = domain;
+            e.transform.position = vt.position;
+            e.transform.yaw_rad = vt.yaw_rad;
+            e.velocity = Vec3::ZERO;
+        }
+        self.pending_events.push(WorldEvent::Nav(
+            NavEvent::SeatOccupancy {
+                vehicle,
+                seat,
+                occupant: Some(who),
+            }
+            .to_record(),
+        ));
+        true
+    }
+
+    /// Gets an agent out of its seat, beside the hull.
+    pub fn unseat(&mut self, who: EntityId) {
+        let Some(vehicle) = self.riders.remove(&who) else {
+            return;
+        };
+        let mut beside = None;
+        if let Some(v) = self.vehicles.get_mut(&vehicle) {
+            let seat = v.seat_of(who);
+            if let Some(s) = seat {
+                v.seats[s as usize] = None;
+                v.metrics.dismounts += 1;
+                self.pending_events.push(WorldEvent::Nav(
+                    NavEvent::SeatOccupancy {
+                        vehicle,
+                        seat: s,
+                        occupant: None,
+                    }
+                    .to_record(),
+                ));
+            }
+            let half_w = match &v.kind {
+                VehicleKind::Ground(b) => b.half_width_m,
+                _ => 1.5,
+            };
+            if let Some(vt) = self.entities.get(&vehicle).map(|e| e.transform) {
+                let (s, c) = vt.yaw_rad.det_sin_cos();
+                beside = Some(vt.position + Vec3::new(-s, c, 0.0).scale(half_w + 1.0));
+            }
+        }
+        let beside = beside.map(|p| self.on_ground(p));
+        if let Some(e) = self.entities.get_mut(&who) {
+            e.flags.0 &= !EntityStateFlags::IN_VEHICLE.0;
+            e.domain = LocomotionDomain::Foot;
+            if let Some(p) = beside {
+                e.transform.position = p;
+            }
+        }
+    }
+
+    /// Seat commands, then every vehicle's move by its driver's axes, then the riders carried along (round
+    /// NM-AAA-5). Runs before the soldiers' own moves.
+    fn step_vehicles(&mut self, output: &WorldStepOutput) {
+        let dt = self.dt_seconds;
+        // Dead riders leave their seats.
+        let dead: Vec<EntityId> = self
+            .riders
+            .keys()
+            .copied()
+            .filter(|r| {
+                self.entities
+                    .get(r)
+                    .is_none_or(|e| !e.flags.contains(EntityStateFlags::ALIVE))
+            })
+            .collect();
+        for r in dead {
+            self.unseat(r);
+        }
+        for cmd in &output.commands {
+            match cmd.seat_command {
+                SeatCommand::Mount {
+                    vehicle_entity,
+                    preferred_seat,
+                } => {
+                    if self.riders.contains_key(&cmd.entity_id) {
+                        continue;
+                    }
+                    let (Some(me), Some(ve)) = (
+                        self.entities.get(&cmd.entity_id),
+                        self.entities.get(&vehicle_entity),
+                    ) else {
+                        continue;
+                    };
+                    let alive = me.flags.contains(EntityStateFlags::ALIVE)
+                        && ve.flags.contains(EntityStateFlags::ALIVE);
+                    let d = me.transform.position.distance(ve.transform.position);
+                    let Some(v) = self.vehicles.get_mut(&vehicle_entity) else {
+                        continue;
+                    };
+                    let seat = if v.occupant(preferred_seat).is_none()
+                        && (preferred_seat as usize) < v.seats.len()
+                    {
+                        Some(preferred_seat)
+                    } else {
+                        v.seats.iter().position(Option::is_none).map(|i| i as u8)
+                    };
+                    match seat {
+                        Some(s) if alive && d <= v.layout.entry_m => {
+                            self.seat_now(cmd.entity_id, vehicle_entity, s);
+                        }
+                        _ => v.metrics.refused_mounts += 1,
+                    }
+                }
+                SeatCommand::Dismount => self.unseat(cmd.entity_id),
+                SeatCommand::None => {}
+            }
+        }
+
+        let ids: Vec<EntityId> = self.vehicles.keys().copied().collect();
+        for vid in ids {
+            let driver_axes = self
+                .vehicles
+                .get(&vid)
+                .and_then(|v| v.occupant(0))
+                .and_then(|d| output.commands.iter().find(|c| c.entity_id == d))
+                .map(|c| c.vehicle_controls);
+            let Some(vt) = self.entities.get(&vid).map(|e| e.transform) else {
+                continue;
+            };
+            let others: Vec<(Vec3, f32)> = self
+                .vehicles
+                .values()
+                .filter(|o| o.id != vid)
+                .filter_map(|o| match &o.kind {
+                    VehicleKind::Ground(b) => self
+                        .entities
+                        .get(&o.id)
+                        .map(|e| (e.transform.position, b.half_width_m)),
+                    _ => None,
+                })
+                .collect();
+            let axes = driver_axes.unwrap_or(VehicleControlAxes {
+                brake: 1.0,
+                ..VehicleControlAxes::default()
+            });
+            let Some(mut v) = self.vehicles.remove(&vid) else {
+                continue;
+            };
+            let (mut pos, mut yaw) = (vt.position, vt.yaw_rad);
+            let mut blocked = false;
+            match &mut v.kind {
+                VehicleKind::Ground(body) => {
+                    let body = *body;
+                    let (next, new_yaw) = ground_step(&body, &mut v.speed, pos, yaw, &axes, dt);
+                    let fits = |p: Vec3, y: f32| -> Option<f32> {
+                        let ground = match self.terrain.as_deref() {
+                            Some(t) => t.ground_z(p.x, p.y)?,
+                            None => p.z,
+                        };
+                        if ground - vt.position.z > body.max_step_m {
+                            return None;
+                        }
+                        for q in body.outline(Vec3::new(p.x, p.y, ground), y) {
+                            let probe = Vec3::new(q.x, q.y, ground + 0.75);
+                            if self
+                                .obstacles
+                                .values()
+                                .any(|(a, _, m)| *m && a.contains_point(probe))
+                            {
+                                return None;
+                            }
+                            if let Some(t) = self.terrain.as_deref()
+                                && t.ground_z(q.x, q.y)
+                                    .is_none_or(|z| z - ground > body.max_step_m)
+                            {
+                                return None;
+                            }
+                        }
+                        let me = Vec3::new(p.x, p.y, 0.0);
+                        if others.iter().any(|(o, r)| {
+                            Vec3::new(o.x, o.y, 0.0).distance(me) < body.half_width_m + r
+                                && Vec3::new(o.x, o.y, 0.0).distance(me)
+                                    < Vec3::new(o.x - pos.x, o.y - pos.y, 0.0).length()
+                        }) {
+                            return None;
+                        }
+                        Some(ground)
+                    };
+                    if let Some(z) = fits(next, new_yaw) {
+                        pos = Vec3::new(next.x, next.y, z);
+                        yaw = new_yaw;
+                    } else {
+                        blocked = true;
+                        v.speed = 0.0;
+                        if let Some(z) = fits(pos, new_yaw) {
+                            pos.z = z;
+                            yaw = new_yaw;
+                        }
+                    }
+                }
+                kind @ (VehicleKind::Heli(_) | VehicleKind::Boat(_)) => {
+                    craft_step(kind, &axes, dt);
+                    if let Some(st) = match kind {
+                        VehicleKind::Heli(h) => Some(h.st),
+                        VehicleKind::Boat(b) => Some(b.st),
+                        VehicleKind::Ground(_) => None,
+                    } {
+                        pos = st.pos;
+                        yaw = st.yaw;
+                    }
+                }
+            }
+
+            // Counters.
+            let m = &mut v.metrics;
+            let moved = vt.position.distance(pos);
+            m.distance_m += moved;
+            m.blocked_ticks += u32::from(blocked);
+            v.trail.push_back(pos);
+            let window = (3.0 / dt.max(1e-3)) as usize;
+            while v.trail.len() > window {
+                v.trail.pop_front();
+            }
+            if driver_axes.is_some() {
+                m.driven_ticks += 1;
+                let pushing = axes.throttle.abs() > 0.2 || axes.collective > 0.2;
+                m.throttle_ticks += u32::from(pushing);
+                let span = v.trail.front().map_or(f32::MAX, |f| f.distance(pos));
+                if pushing && v.trail.len() >= window && span < 0.5 {
+                    m.stuck_ticks += 1;
+                    v.stuck_run += 1;
+                    m.stuck_run_max = m.stuck_run_max.max(v.stuck_run);
+                } else {
+                    v.stuck_run = 0;
+                }
+                if matches!(v.kind, VehicleKind::Heli(_)) {
+                    let floor = 0.0;
+                    if pos.z - floor < 3.0 {
+                        m.grounded_pilot_ticks += 1;
+                    }
+                }
+            }
+            if matches!(v.kind, VehicleKind::Heli(_)) && pos.z > 3.0 {
+                m.airborne_ticks += 1;
+            }
+            let riders: Vec<EntityId> = v.seats.iter().flatten().copied().collect();
+            self.vehicles.insert(vid, v);
+
+            if let Some(e) = self.entities.get_mut(&vid) {
+                e.velocity = (pos - vt.position).scale(1.0 / dt.max(1e-4));
+                e.transform.position = pos;
+                e.transform.yaw_rad = yaw;
+            }
+            for r in riders {
+                if let Some(e) = self.entities.get_mut(&r) {
+                    e.metrics.distance_m += e.transform.position.distance(pos);
+                    e.transform.position = pos;
+                    e.velocity = (pos - vt.position).scale(1.0 / dt.max(1e-4));
+                    if self.yaw_report == YawReport::Hull {
+                        e.transform.yaw_rad = yaw;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether a soldier in `flags` may stand at `p` (round NM-AAA-5 ceilings).
+    fn ceiling_allows(&self, p: Vec3, flags: EntityStateFlags) -> bool {
+        let posture = if flags.contains(EntityStateFlags::PRONE) {
+            NavPosture::Prone
+        } else if flags.contains(EntityStateFlags::CROUCHED) {
+            NavPosture::Crouch
+        } else {
+            NavPosture::Stand
+        };
+        let rank = |n: NavPosture| match n {
+            NavPosture::Stand => 0,
+            NavPosture::Crouch => 1,
+            NavPosture::Prone => 2,
+        };
+        self.ceilings
+            .iter()
+            .filter(|(a, _)| a.contains_point(p))
+            .all(|(_, need)| rank(posture) >= rank(*need))
+    }
+
     /// Builds the `WorldStepInput` snapshot/delta for `tick`.
     pub fn build_step_input(&mut self, tick: Tick) -> WorldStepInput {
         let mut input = WorldStepInput::empty(tick, self.dt_seconds);
@@ -410,10 +813,40 @@ impl SimArena {
             ent.body.firing_left_s = (ent.body.firing_left_s - dt).max(0.0);
         }
 
+        // 0. Vehicles: seats, hulls, riders (round NM-AAA-5; none in older scenarios).
+        if !self.vehicles.is_empty() {
+            self.step_vehicles(output);
+        }
+
         // 1. Movement & orientation integration.
         let mut shooters: Vec<(EntityId, FactionId, Vec3, Vec3)> = Vec::new();
         let mut rounds: Vec<Round> = Vec::new();
         for cmd in &output.commands {
+            let riding = self.riders.contains_key(&cmd.entity_id);
+            let hull_yaw = riding && self.yaw_report == YawReport::Hull;
+            let ceiling_ok = |s: &Self, p: Vec3, flags: EntityStateFlags| {
+                s.ceilings.is_empty() || s.ceiling_allows(p, flags)
+            };
+            let Some(ent) = self.entities.get(&cmd.entity_id) else {
+                continue;
+            };
+            let posture_flags = if body.is_some() {
+                ent.flags
+            } else {
+                let mut f = EntityStateFlags::NONE;
+                set_flag(
+                    &mut f,
+                    EntityStateFlags::CROUCHED,
+                    cmd.actions.contains(ActionFlags::CROUCH),
+                );
+                set_flag(
+                    &mut f,
+                    EntityStateFlags::PRONE,
+                    cmd.actions.contains(ActionFlags::PRONE),
+                );
+                f
+            };
+            let probe_from = ent.transform.position;
             let Some(ent) = self.entities.get_mut(&cmd.entity_id) else {
                 continue;
             };
@@ -421,7 +854,11 @@ impl SimArena {
                 continue;
             }
 
-            let dir = cmd.move_dir.normalize_or_zero();
+            let dir = if riding {
+                Vec3::ZERO
+            } else {
+                cmd.move_dir.normalize_or_zero()
+            };
             let mut speed = cmd.desired_speed.clamp(0.0, 25.0);
             if let Some(bt) = body
                 && ent.on_foot()
@@ -450,13 +887,25 @@ impl SimArena {
             }
 
             // Simple movement obstacle rejection.
-            let blocked = off_ground
+            let mut blocked = off_ground
                 || self
                     .obstacles
                     .values()
                     .any(|(aabb, _, blocks_move)| *blocks_move && aabb.contains_point(clamped));
+            if !blocked && !riding && !self.ceilings.is_empty() && clamped != probe_from {
+                let probe = Vec3::new(clamped.x, clamped.y, clamped.z + 0.1);
+                if !ceiling_ok(self, probe, posture_flags) {
+                    blocked = true;
+                    self.ceiling_stops += 1;
+                }
+            }
+            let Some(ent) = self.entities.get_mut(&cmd.entity_id) else {
+                continue;
+            };
 
-            if !blocked {
+            if riding {
+                // Carried by the hull (step_vehicles).
+            } else if !blocked {
                 ent.metrics.distance_m += ent.transform.position.distance(clamped);
                 ent.transform.position = clamped;
                 ent.velocity = vel;
@@ -465,7 +914,7 @@ impl SimArena {
             }
 
             let aim = cmd.aim_dir.normalize_or_zero();
-            if aim.length_sq() > 1e-6 {
+            if aim.length_sq() > 1e-6 && !hull_yaw {
                 ent.transform.yaw_rad = aim.y.det_atan2(aim.x);
             }
             let fire_dir = if aim.length_sq() > 1e-6 {
