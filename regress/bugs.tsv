@@ -78,3 +78,4 @@ BOT-DETECT-human-never-perceived	battlefield-opfor	fixed	battlefield-opfor@b7f9b
 FIX-T7-airborne-front-rush-freeze	battlefield-opfor	fixed	battlefield-opfor@a468ab8	a_bot_on_its_parachute_makes_no_front_and_the_first_landed_one_does	cargo test -p opfor-bots --lib --no-fail-fast -- a_bot_on_its_parachute_makes_no_front_and_the_first_landed_one_does
 BOT-BLINDFIRE-audit-judged-top-threat	battlefield-opfor	fixed	battlefield-opfor@3582adc	a_shot_at_a_seen_soldier_with_a_lost_tank_as_top_threat_is_not_blind	cargo test -p opfor-bots --lib --no-fail-fast -- a_shot_at_a_seen_soldier_with_a_lost_tank_as_top_threat_is_not_blind
 BOT-40-bots-get-no-input-in-fights	battlefield-opfor	no-seam	battlefield-opfor@7d92bee	-	-
+CW-V1-NAV-islet-goal-on-drop-only-top	causeway	fixed	causeway@192385a	a_goal_on_a_drop_only_slab_moves_to_the_field_beside_it	cargo test -p causeway-nemesis --test one_way_islet --no-fail-fast -- a_goal_on_a_drop_only_slab_moves_to_the_field_beside_it

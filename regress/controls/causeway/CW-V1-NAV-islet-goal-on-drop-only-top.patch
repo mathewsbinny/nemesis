@@ -1,0 +1,12 @@
+diff --git a/crates/causeway-runtime/src/mesh.rs b/crates/causeway-runtime/src/mesh.rs
+--- a/crates/causeway-runtime/src/mesh.rs
++++ b/crates/causeway-runtime/src/mesh.rs
+@@ -658,7 +658,7 @@ pub fn strong_components(m: &ClassMesh<'_>, active: &dyn Fn(&LinkEnds) -> bool) -> Vec<u32> {
+             }
+             let (c0, c1) = (s.conn_first[i as usize] as usize, s.conn_first[i as usize + 1] as usize);
+             for c in &s.conns[c0..c1] {
+-                if c.dir & FWD == 0 || (c.to as usize) >= n || !live[c.to as usize] {
++                if c.dir & (FWD | BACK) == 0 || (c.to as usize) >= n || !live[c.to as usize] {
+                     continue;
+                 }
+                 if c.is_link() && !m.link_of(c).is_some_and(active) {
