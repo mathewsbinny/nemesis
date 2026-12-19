@@ -1,0 +1,22 @@
+diff --git a/crates/causeway-runtime/src/multimodal/search.rs b/crates/causeway-runtime/src/multimodal/search.rs
+index c8bb0b3..6921e5f 100644
+--- a/crates/causeway-runtime/src/multimodal/search.rs
++++ b/crates/causeway-runtime/src/multimodal/search.rs
+@@ -1035,7 +1035,7 @@ impl<'e> MmPlanner<'e> {
+                 }
+                 // Off the foot mesh (in the water at a hull or a quay, down a bank): swim to a foot point it can climb
+                 // onto (round FIX-T5-NAV; a snap 4 m up would put it back on the deck above it).
+-                None if o.cross_reach > 0.0 => self.place_climb_out(world, p)?,
++                None if false && o.cross_reach > 0.0 => self.place_climb_out(world, p)?,
+                 None => return Err(MmError::OffMesh),
+             },
+             Start::Swimming(p) => self.place_swim(world, p, Vec::new(), 0, 0)?,
+@@ -1156,7 +1156,7 @@ impl<'e> MmPlanner<'e> {
+     /// pathdata graph, here on the navmesh). The search takes it when no walk or ride is cheaper.
+     fn place_crossing(&mut self, world: &World<'_>, s: u32) {
+         let o = self.opts().clone();
+-        if o.cross_reach <= 0.0 {
++        if true || o.cross_reach <= 0.0 {
+             return;
+         }
+         let ci = self.c.layers[0].ci as u16;

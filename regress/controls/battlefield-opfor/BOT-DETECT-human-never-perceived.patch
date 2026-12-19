@@ -1,0 +1,22 @@
+diff --git a/crates/opfor-bots/src/opfor_nemesis.rs b/crates/opfor-bots/src/opfor_nemesis.rs
+index 0ec3c19..0d1e021 100644
+--- a/crates/opfor-bots/src/opfor_nemesis.rs
++++ b/crates/opfor-bots/src/opfor_nemesis.rs
+@@ -1906,7 +1906,7 @@ impl OpforNemesisAdapter {
+                 // human who changes team or boards a vehicle is that on this frame. A bot's domain stays out: its
+                 // seats are driven through the leg executor and nemesis's pilot (BOT-15), and a vehicle domain would
+                 // hand an air or naval bot to nemesis's simple domain controllers instead.
+-                faction: Some(FactionId(u.team_id)),
++                faction: None,
+                 domain: (!u.is_ai).then_some(u.domain),
+             });
+         }
+@@ -3328,7 +3328,7 @@ impl FrameBatcher {
+                 snap.despawns.push(rec.entity_id);
+             } else if !ent.spawned {
+                 // a pid that left this frame spawns again only after its despawn (next frame)
+-                if crate::bot_squads::is_playing_team(ent.team_id) && !left.contains(&rec.entity_id) {
++                if !left.contains(&rec.entity_id) {
+                     ent.spawned = true;
+                     ent.spawned_team = ent.team_id;
+                     snap.spawns.push(rec);

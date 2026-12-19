@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/perception.rs b/crates/nemesis-ai/src/perception.rs
+index 88f90f0..56628ad 100644
+--- a/crates/nemesis-ai/src/perception.rs
++++ b/crates/nemesis-ai/src/perception.rs
+@@ -822,7 +822,7 @@ impl BeliefState {
+         ctx: &PerceptionContext<'_>,
+         det: &DetectionConfig,
+     ) -> bool {
+-        let Some(nav) = ctx.sight else {
++        let Some(nav) = ctx.sight.filter(|_| false) else {
+             return true;
+         };
+         let target_in_hull = flags.contains(EntityStateFlags::IN_VEHICLE)

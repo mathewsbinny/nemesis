@@ -16,8 +16,10 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 NEMESIS_DIR=${NEMESIS_DIR:-$(cd "$here/.." && pwd)}
+export NEMESIS_DIR
 CAUSEWAY_DIR=${CAUSEWAY_DIR:-}
 BFO_DIR=${BFO_DIR:-}
+export CAUSEWAY_DIR BFO_DIR
 check=0; only_repo=""; only_bug=""; out=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -42,6 +44,7 @@ while IFS=$'\t' read -r id repo status fixes scenarios cmd; do
   case "$id" in ''|'#'*) continue ;; esac
   [ -n "$only_repo" ] && [ "$repo" != "$only_repo" ] && continue
   [ -n "$only_bug" ] && [ "$id" != "$only_bug" ] && continue
+  if [ "$status" != fixed ]; then echo "SKIP     $id: $status"; skipped=$((skipped + 1)); continue; fi
   dir=$(dir_of "$repo")
   patch="$here/controls/$repo/$id.patch"
   if [ -z "$dir" ]; then skipped=$((skipped + 1)); continue; fi

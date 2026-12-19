@@ -1,0 +1,15 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..fa6b890 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -1663,6 +1663,10 @@ impl TacticalAgentManager {
+     /// up to [`NOPATH_DEMOTE_MAX_S`]), and the squads on it get another at the next plan. A human leader's order
+     /// stands.
+     fn demote_nopath_orders(&mut self, now_s: f32) {
++        if now_s > -1.0 {
++            self.nopath_reports.clear();
++            return;
++        }
+         for (agent, team, goal) in std::mem::take(&mut self.nopath_reports) {
+             let Some(s) = self.game_squads.squad_of_agent(agent) else {
+                 continue;

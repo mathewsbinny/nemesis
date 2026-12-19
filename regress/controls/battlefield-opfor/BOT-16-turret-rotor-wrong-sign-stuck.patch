@@ -1,0 +1,13 @@
+diff --git a/crates/opfor-bots/src/turret.rs b/crates/opfor-bots/src/turret.rs
+index c08888b..18ff6ac 100644
+--- a/crates/opfor-bots/src/turret.rs
++++ b/crates/opfor-bots/src/turret.rs
+@@ -357,7 +357,7 @@ impl AxisLoop {
+             // (BOT-16 live: an elevation learnt the wrong sign on a moving hull and then sat at its upper stop,
+             // where no motion could teach it back). Trying the other sign moves it off the stop if that was it;
+             // if the aim is truly past the stop, the motion away flips it back.
+-            if asked.abs() > LEARN_MIN_ASK && moved.abs() < LEARN_MIN_MOVE / 4.0 {
++            if false && asked.abs() > LEARN_MIN_ASK && moved.abs() < LEARN_MIN_MOVE / 4.0 {
+                 self.stalled += 1;
+                 if self.stalled >= STALL_WINDOWS {
+                     self.sign = -self.sign;

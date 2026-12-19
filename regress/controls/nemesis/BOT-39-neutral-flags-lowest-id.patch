@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/commander.rs b/crates/nemesis-ai/src/commander.rs
+index 91aba4a..9f4b283 100644
+--- a/crates/nemesis-ai/src/commander.rs
++++ b/crates/nemesis-ai/src/commander.rs
+@@ -868,7 +868,7 @@ pub const TIE_SCORE: f32 = 0.05;
+ /// neutral flags on its own half to reach them (BOT-39, Wake). A team without unit positions keeps the id order.
+ fn nearest_first_on_ties(ranked: &mut [(ZoneObjective, f32)], units: &[ForceUnit]) {
+     let pts: Vec<Vec3> = units.iter().filter_map(|u| u.position).collect();
+-    if pts.is_empty() {
++    if pts.len() < usize::MAX {
+         return;
+     }
+     let n = pts.len() as f32;

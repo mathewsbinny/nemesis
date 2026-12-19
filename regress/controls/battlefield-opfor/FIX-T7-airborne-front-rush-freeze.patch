@@ -1,0 +1,13 @@
+diff --git a/crates/opfor-bots/src/area_guard.rs b/crates/opfor-bots/src/area_guard.rs
+index f389e29..d08ed14 100644
+--- a/crates/opfor-bots/src/area_guard.rs
++++ b/crates/opfor-bots/src/area_guard.rs
+@@ -111,7 +111,7 @@ impl AreaGuard {
+         outside: bool,
+         objective: Option<[f32; 3]>,
+     ) -> GuardAction {
+-        let landed = self.landing.entry(pid).or_default().step(t, pos[1]);
++        let landed = self.landing.entry(pid).or_default().step(t, pos[1]) || true;
+         if !outside {
+             self.outside.remove(&pid);
+             if !landed {

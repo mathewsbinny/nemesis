@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/game_squad.rs b/crates/nemesis-ai/src/game_squad.rs
+index 34412ea..2442aec 100644
+--- a/crates/nemesis-ai/src/game_squad.rs
++++ b/crates/nemesis-ai/src/game_squad.rs
+@@ -768,7 +768,7 @@ impl GameSquads {
+                 s.placed_by = None;
+                 // Any defence starts the hold (BOT-16 live: a squad that had arrived on a non-urgent defence of flag 1
+                 // went back to attacking flag 5 after the 19-20 s hysteresis); an urgent one renews it while urgent.
+-                s.urgent_seen_s = (urgent || want.kind == OrderKind::Defend).then_some(now_s);
++                s.urgent_seen_s = urgent.then_some(now_s);
+             }
+             // A bot leader places the squad's plan order once (again when the squad gets a new bot leader).
+             let Some(o) = s.order else { continue };

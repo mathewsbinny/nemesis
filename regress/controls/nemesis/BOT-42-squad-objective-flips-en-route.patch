@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/game_squad.rs b/crates/nemesis-ai/src/game_squad.rs
+index 34412ea..2fcc396 100644
+--- a/crates/nemesis-ai/src/game_squad.rs
++++ b/crates/nemesis-ai/src/game_squad.rs
+@@ -744,7 +744,7 @@ impl GameSquads {
+                         || urgent
+                         || (!urgent_held
+                             && now_s - o.since_s >= cfg.hysteresis_s
+-                            && !ctx.keeps(
++                            && !false && !ctx.keeps(
+                                 &cfg,
+                                 ctx.squad_positions.get(&s.squad).copied(),
+                                 &o,

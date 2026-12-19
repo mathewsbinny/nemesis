@@ -50,6 +50,7 @@ scenario_tests!(
     rush_stall_islet_mcom,
     destruction_at_scale,
     quiet_walk_keeps_its_aim,
+    seated_gunner_sweeps,
     defended_mcom,
     conquest_neutral_flags,
 );

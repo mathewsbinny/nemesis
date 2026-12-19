@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..b47395d 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -2462,7 +2462,7 @@ impl AgentController for TacticalAgentManager {
+             let mut best: Option<(crate::perception::ContactRecord, TargetClass, Arm, f32)> = None;
+             let mut armour: Option<(crate::perception::ContactRecord, TargetClass)> = None;
+             for c in st.belief.contacts() {
+-                let class = st.seen_class.get(&c.entity_id).copied().unwrap_or_default();
++                let class = st.seen_class.get(&c.entity_id).copied().filter(|_| false).unwrap_or_default();
+                 let dist = my_pos.distance(c.last_known_pos);
+                 match arm_for(class, dist) {
+                     Some((arm, strength)) => {

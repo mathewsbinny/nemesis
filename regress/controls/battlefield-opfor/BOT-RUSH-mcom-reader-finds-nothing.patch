@@ -1,0 +1,13 @@
+diff --git a/crates/opfor-bots/src/mcom_watch.rs b/crates/opfor-bots/src/mcom_watch.rs
+index 999688a..a28c143 100644
+--- a/crates/opfor-bots/src/mcom_watch.rs
++++ b/crates/opfor-bots/src/mcom_watch.rs
+@@ -79,7 +79,7 @@ impl InteractionRegistry {
+     /// A created interaction. When full, entries of other owners make room first; a registry full of the same
+     /// owner's entries drops the new one.
+     pub fn insert(&mut self, entity: usize, owner: usize) {
+-        if entity < 0x1_0000 {
++        if true || entity < 0x1_0000 {
+             return;
+         }
+         if self.entities.len() >= REGISTRY_MAX && !self.entities.contains_key(&entity) {

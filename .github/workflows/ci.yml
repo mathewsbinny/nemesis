@@ -9,6 +9,9 @@ on:
   push:
     branches: ['**']
   pull_request:
+  schedule:
+    - cron: '17 4 * * 1'   # the weekly control runs (job controls)
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -102,3 +105,81 @@ jobs:
 
       - name: cargo test (32-bit; the x64 runner runs i686 test executables)
         run: cargo test --locked --workspace --target i686-pc-windows-msvc
+
+  regress:
+    # The bot regression gate (round NM-AAA-5, docs/how-to/run-the-regression-gate.md): every scripted scenario on
+    # synthetic worlds (no EA data) in release, its per-round metrics report in the job summary, and a check that
+    # every past bug's control patch (regress/controls/) still applies, so a change to a fix shows up here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          cargo --version
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0   # v2.9.3
+        with:
+          shared-key: regress
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Scenarios (nemesis-regress; fails on any fixed bug's scenario)
+        run: cargo run --locked --release -p nemesis-sim --bin nemesis-regress -- --out regress-report.json
+
+      - name: Metrics report to the job summary
+        if: always()
+        run: |
+          if [ -f regress-report.json ]; then
+            { echo '### nemesis-regress'; echo '```json'; cat regress-report.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Control patches still apply (nemesis)
+        run: bash regress/run-controls.sh --check --repo nemesis
+
+  controls:
+    # The control runs themselves (weekly and on demand): each past bug's fix switched off by its patch, its
+    # scenario or test run, a test failure required. One build per bug, so not on every push. causeway and
+    # battlefield-opfor patches are only checked to still apply to their main branches here.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          repository: mathewsbinny/causeway
+          path: _causeway
+          persist-credentials: false
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          cargo --version
+
+      - name: Control runs (nemesis) and patch checks (causeway)
+        run: |
+          CAUSEWAY_DIR="$PWD/_causeway" bash regress/run-controls.sh --repo nemesis --out controls.jsonl
+          CAUSEWAY_DIR="$PWD/_causeway" bash regress/run-controls.sh --check --repo causeway
+
+      - name: Control results to the job summary
+        if: always()
+        run: |
+          if [ -f controls.jsonl ]; then
+            { echo '### control runs'; echo '```json'; cat controls.jsonl; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi

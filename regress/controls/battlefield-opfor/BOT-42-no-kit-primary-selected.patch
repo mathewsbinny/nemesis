@@ -1,0 +1,18 @@
+diff --git a/crates/opfor-bots/src/loadout.rs b/crates/opfor-bots/src/loadout.rs
+index ba90693..6967f75 100644
+--- a/crates/opfor-bots/src/loadout.rs
++++ b/crates/opfor-bots/src/loadout.rs
+@@ -152,12 +152,7 @@ fn array(
+ /// The kit's weapon blueprint in `slot` (`Weapons[slot]`), if any.
+ #[must_use]
+ pub fn kit_weapon(mem: &dyn GameMemory, kit: usize, slot: usize) -> Option<usize> {
+-    let n = mem.read_u32(kit + KIT_WEAPONS_COUNT)? as usize;
+-    let cap = mem.read_u32(kit + KIT_WEAPONS_CAPACITY)? as usize;
+-    if n > cap || n > MAX_KIT_SLOTS {
+-        return None;
+-    }
+-    let data = ptr(mem, kit + KIT_WEAPONS_DATA)?;
++    let (data, n) = array(mem, (kit + KIT_WEAPONS_COUNT, kit + KIT_WEAPONS_CAPACITY), 4, MAX_KIT_SLOTS)?;
+     (slot < n).then(|| ptr(mem, data + 4 * slot)).flatten()
+ }
+ 

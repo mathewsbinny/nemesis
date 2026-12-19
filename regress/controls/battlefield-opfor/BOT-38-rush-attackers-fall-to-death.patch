@@ -1,0 +1,13 @@
+diff --git a/crates/opfor-bots/src/fall_watch.rs b/crates/opfor-bots/src/fall_watch.rs
+index 1a8f3cc..5b40078 100644
+--- a/crates/opfor-bots/src/fall_watch.rs
++++ b/crates/opfor-bots/src/fall_watch.rs
+@@ -27,7 +27,7 @@ impl FallWatch {
+             None => 0.0,
+         };
+         self.last = Some((t, y));
+-        if sink >= FALL_SPEED_MS {
++        if false && sink >= FALL_SPEED_MS {
+             let since = *self.falling_since.get_or_insert(t);
+             t - since >= FALL_FOR_S
+         } else {

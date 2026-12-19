@@ -28,6 +28,9 @@ use crate::combat::{
 use crate::metrics::{AgentMetrics, Kill};
 use crate::terrain::Terrain;
 use crate::vehicle::{SeatLayout, SimVehicle, VehicleKind, YawReport, craft_step, ground_step};
+
+/// The first entity index of the arena's vehicles (round NM-AAA-5): soldiers count up from 0.
+pub const VEHICLE_ENTITY_BASE: u32 = 1 << 20;
 use nemesis_nav::{NavEvent, NavPosture};
 use nemesis_proto::{SeatCommand, VehicleControlAxes};
 
@@ -199,7 +202,18 @@ impl SimArena {
     ) -> EntityId {
         let id = EntityId::new(self.next_entity_index, 0);
         self.next_entity_index += 1;
+        self.spawn_with_id(id, faction, domain, position, max_health, autonomous)
+    }
 
+    fn spawn_with_id(
+        &mut self,
+        id: EntityId,
+        faction: FactionId,
+        domain: LocomotionDomain,
+        position: Vec3,
+        max_health: f32,
+        autonomous: bool,
+    ) -> EntityId {
         let position = if domain == LocomotionDomain::Foot {
             self.on_ground(position)
         } else {
@@ -418,7 +432,15 @@ impl SimArena {
         }
         let v = SimVehicle::new(EntityId::new(0, 0), kind, layout);
         let domain = v.domain();
-        let id = self.spawn_entity(faction, domain, position, max_health, false);
+        // Vehicles take ids of their own range, so the runtime's agent ids (one per autonomous spawn, in order) stay
+        // the soldiers' entity indices that scenarios address agents by.
+        let next = self
+            .vehicles
+            .keys()
+            .next_back()
+            .map_or(VEHICLE_ENTITY_BASE, |k| k.index() + 1);
+        let id = EntityId::new(next, 0);
+        let id = self.spawn_with_id(id, faction, domain, position, max_health, false);
         self.set_yaw(id, yaw_rad);
         self.vehicles.insert(id, SimVehicle { id, ..v });
         id

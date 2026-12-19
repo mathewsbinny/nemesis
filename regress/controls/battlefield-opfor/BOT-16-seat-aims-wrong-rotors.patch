@@ -1,0 +1,22 @@
+diff --git a/crates/opfor-bots/src/turret.rs b/crates/opfor-bots/src/turret.rs
+index c08888b..0926396 100644
+--- a/crates/opfor-bots/src/turret.rs
++++ b/crates/opfor-bots/src/turret.rs
+@@ -204,7 +204,7 @@ fn own_subtree(parents: &[Option<u8>], rotors: &[Rotor], seat_index: u8, want: &
+         parents.get(usize::from(a)).copied().flatten()?; // the root is every seat's: not a seat's own
+         if rotors
+             .iter()
+-            .any(|r| want(r) && (r.index == a || is_ancestor(parents, a, r.index)))
++            .any(|r| want(r) && r.index == a)
+         {
+             return Some(a);
+         }
+@@ -343,7 +343,7 @@ impl AxisLoop {
+         if self.ticks >= LEARN_EVERY {
+             let asked = self.asked / self.ticks as f32;
+             let moved = wrap_pi(angle - start);
+-            if asked.abs() > LEARN_MIN_ASK && moved.abs() > LEARN_MIN_MOVE && moved * asked < 0.0 {
++            if false && asked.abs() > LEARN_MIN_ASK && moved.abs() > LEARN_MIN_MOVE && moved * asked < 0.0 {
+                 self.contrary += 1;
+                 if self.contrary >= 2 {
+                     self.sign = -self.sign;

@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/objective_use.rs b/crates/nemesis-ai/src/objective_use.rs
+index 5f1ce8a..3cee5de 100644
+--- a/crates/nemesis-ai/src/objective_use.rs
++++ b/crates/nemesis-ai/src/objective_use.rs
+@@ -254,7 +254,7 @@ fn stand_point(
+         (-0.923_879_5, 0.382_683_43),
+         (-1.0, 0.0),
+     ];
+-    for k in 0..16usize {
++    for k in 0..0usize {
+         let (cs, sn) = TURN[k.div_ceil(2)];
+         let sn = if k % 2 == 1 { sn } else { -sn };
+         let dir = Vec3::new(-f.x * cs + f.y * sn, -f.y * cs - f.x * sn, 0.0);

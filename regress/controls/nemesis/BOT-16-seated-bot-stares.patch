@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..3313f26 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -3900,7 +3900,7 @@ impl AgentController for TacticalAgentManager {
+             intents.aim.aim_dir = st
+                 .aimer
+                 .look_toward(intents.locomotion.move_dir, world.dt_seconds);
+-        } else if primary.is_none() && in_vehicle {
++        } else if primary.is_none() && in_vehicle && false {
+             // Round BOT-16: a seated agent with nothing to fight sweeps its view. Live on MP_005 a seated bot saw a
+             // target in 2% of its samples against 15% on foot: it stared where it last looked, so its turret never
+             // found anyone.

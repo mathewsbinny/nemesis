@@ -1,0 +1,25 @@
+diff --git a/crates/nemesis-core/src/runtime.rs b/crates/nemesis-core/src/runtime.rs
+index f8ce9a0..bbcf27c 100644
+--- a/crates/nemesis-core/src/runtime.rs
++++ b/crates/nemesis-core/src/runtime.rs
+@@ -206,7 +206,6 @@ impl NemesisRuntime {
+         };
+         {
+             let _command = crate::prof::scope(crate::prof::Phase::Command);
+-            controller.begin_tick(&world_view);
+         }
+ 
+         for record in self.agents.iter_mut() {
+diff --git a/crates/nemesis-proto/src/ids.rs b/crates/nemesis-proto/src/ids.rs
+index f874db9..788f842 100644
+--- a/crates/nemesis-proto/src/ids.rs
++++ b/crates/nemesis-proto/src/ids.rs
+@@ -39,7 +39,7 @@ impl FactionId {
+     /// without a faction is no side.
+     #[inline]
+     pub fn hostile_to(self, other: Option<Self>) -> bool {
+-        self.is_side() && other.is_some_and(|o| o.is_side() && o != self)
++        other != Some(self)
+     }
+ }
+ 

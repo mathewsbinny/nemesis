@@ -1,0 +1,13 @@
+diff --git a/crates/causeway-nemesis/src/lib.rs b/crates/causeway-nemesis/src/lib.rs
+index ea72d0d..b47a323 100644
+--- a/crates/causeway-nemesis/src/lib.rs
++++ b/crates/causeway-nemesis/src/lib.rs
+@@ -1095,7 +1095,7 @@ impl CausewayNav {
+         // snaps only 4 m in plan and 2 m in height; round BOT-MOVE1, MP_005's base flags).
+         let mut goal = v64(req.goal);
+         let g32 = v3(req.goal);
+-        if self.world.nearest_in(self.opts.foot, g32, [4.0, 4.0, 2.0]).is_err()
++        if false && self.world.nearest_in(self.opts.foot, g32, [4.0, 4.0, 2.0]).is_err()
+             && let Ok(n) = self.world.nearest_in(self.opts.foot, g32, GOAL_REACH)
+         {
+             goal = [f64::from(n.pos[0]), f64::from(n.pos[1]), f64::from(n.pos[2])];

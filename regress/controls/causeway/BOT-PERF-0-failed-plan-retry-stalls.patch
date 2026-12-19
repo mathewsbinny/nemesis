@@ -1,0 +1,23 @@
+diff --git a/crates/causeway-nemesis/src/lib.rs b/crates/causeway-nemesis/src/lib.rs
+index ea72d0d..3156576 100644
+--- a/crates/causeway-nemesis/src/lib.rs
++++ b/crates/causeway-nemesis/src/lib.rs
+@@ -1250,7 +1250,7 @@ impl CausewayNav {
+                             .world
+                             .nearest_in(agent.foot, [goal[0] as f32, goal[1] as f32, goal[2] as f32], [r, r, h])
+                             .is_err();
+-                    if e == PlanError::OffMesh && (off_keyed || goal_off) {
++                    if false && e == PlanError::OffMesh && (off_keyed || goal_off) {
+                         let mut options = self.opts.mm.clone();
+                         options.class_time_permille.clear();
+                         options.vehicle_time_permille.clear();
+@@ -1358,7 +1358,8 @@ impl CausewayNav {
+             Some(Err(e)) => {
+                 self.failures_fresh += 1;
+                 self.miss_causes[cause] += 1;
+-                if e == MmError::NoPath
++                if false
++                    && e == MmError::NoPath
+                     && let Some(key) = reach
+                 {
+                     let explored = planner.explored_tiles(&self.world);

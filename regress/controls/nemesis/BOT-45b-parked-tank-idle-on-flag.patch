@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/overwatch.rs b/crates/nemesis-ai/src/overwatch.rs
+index f6e30e0..a15d722 100644
+--- a/crates/nemesis-ai/src/overwatch.rs
++++ b/crates/nemesis-ai/src/overwatch.rs
+@@ -124,7 +124,7 @@ impl Overwatch {
+         v: &OverwatchView,
+         t: &OverwatchTuning,
+     ) -> Option<Vec3> {
+-        if v.threat_visible || v.speed > t.stopped_speed {
++        if true || v.threat_visible || v.speed > t.stopped_speed {
+             self.why = if v.threat_visible { "threat" } else { "moving" };
+             self.idle_since = None;
+             return self.vantage;

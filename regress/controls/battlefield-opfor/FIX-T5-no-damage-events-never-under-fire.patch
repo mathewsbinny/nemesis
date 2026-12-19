@@ -1,0 +1,12 @@
+diff --git a/crates/opfor-bots/src/opfor_nemesis.rs b/crates/opfor-bots/src/opfor_nemesis.rs
+index 0ec3c19..df3512c 100644
+--- a/crates/opfor-bots/src/opfor_nemesis.rs
++++ b/crates/opfor-bots/src/opfor_nemesis.rs
+@@ -3152,6 +3152,7 @@ impl FrameBatcher {
+             .filter(|h| h.is_finite() && entry.alive)
+             .map(|h| h.clamp(0.0, 100.0));
+         if let (Some(prev), Some(h)) = (entry.health, now)
++            && false
+             && prev - h >= crate::shot_stats::MIN_DROP
+         {
+             self.pending_events.push(WorldEvent::DamageTaken {

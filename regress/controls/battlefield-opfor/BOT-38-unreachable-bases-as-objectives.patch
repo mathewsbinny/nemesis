@@ -1,0 +1,13 @@
+diff --git a/crates/opfor-bots/src/opfor_nemesis.rs b/crates/opfor-bots/src/opfor_nemesis.rs
+index 0ec3c19..b428e6b 100644
+--- a/crates/opfor-bots/src/opfor_nemesis.rs
++++ b/crates/opfor-bots/src/opfor_nemesis.rs
+@@ -2152,7 +2152,7 @@ pub fn reachable_flags(flags: Vec<ConquestFlagSnap>, linked: Option<&[bool]>) ->
+     let Some(linked) = linked.filter(|l| l.len() == flags.len()) else {
+         return flags;
+     };
+-    if linked.iter().filter(|&&l| l).count() < 2 {
++    if true || linked.iter().filter(|&&l| l).count() < 2 {
+         return flags;
+     }
+     flags

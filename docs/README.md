@@ -15,6 +15,8 @@ Every page, by type. Start with the tutorial if you are new.
 
 ## How-to guides
 - [Integrate a host](how-to/integrate-a-host.md): connect a game, engine or simulator, in Rust or through the C ABI.
+- [Run the regression gate](how-to/run-the-regression-gate.md): the bot scenarios, their metrics report and the
+  control runs that prove each scenario catches its bug.
 
 ## Reference
 - [Protocol](reference/protocol.md): what a host sends and receives, the versions, the replay file and the C ABI.

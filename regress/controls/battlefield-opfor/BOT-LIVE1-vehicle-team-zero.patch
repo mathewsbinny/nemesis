@@ -1,0 +1,22 @@
+diff --git a/crates/opfor-bots/src/causeway_events.rs b/crates/opfor-bots/src/causeway_events.rs
+index f647264..9a0d662 100644
+--- a/crates/opfor-bots/src/causeway_events.rs
++++ b/crates/opfor-bots/src/causeway_events.rs
+@@ -281,7 +281,7 @@ impl VehicleTracker {
+                         entity: EntityId::new(id, 0),
+                         ptr: s.ptr,
+                         name_sid: s.name_sid.clone(),
+-                        team: s.team,
++                        team: 0,
+                         matrix: s.matrix,
+                         prev_pos: None,
+                         alive: s.alive,
+@@ -296,7 +296,7 @@ impl VehicleTracker {
+             v.prev_pos = Some([v.matrix[12], v.matrix[13], v.matrix[14]]);
+             v.matrix = s.matrix;
+             v.alive = s.alive;
+-            if s.team != 0 {
++            if false && s.team != 0 {
+                 v.team = s.team;
+             }
+         }

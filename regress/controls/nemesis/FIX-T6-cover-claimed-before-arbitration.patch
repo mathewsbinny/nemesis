@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..202eead 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -2756,7 +2756,7 @@ impl AgentController for TacticalAgentManager {
+                         );
+                     }
+                     if need_cover_check
+-                        && cover_would_win
++                        && (cover_would_win || true)
+                         && !st.cover.active()
+                         && st.cover.may_search(world.tick)
+                     {

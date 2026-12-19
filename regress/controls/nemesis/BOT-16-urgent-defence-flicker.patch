@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/game_squad.rs b/crates/nemesis-ai/src/game_squad.rs
+index 34412ea..a6eb263 100644
+--- a/crates/nemesis-ai/src/game_squad.rs
++++ b/crates/nemesis-ai/src/game_squad.rs
+@@ -733,7 +733,7 @@ impl GameSquads {
+             if same && urgent {
+                 s.urgent_seen_s = Some(now_s);
+             }
+-            let urgent_held = s
++            let urgent_held = false && s
+                 .urgent_seen_s
+                 .is_some_and(|t| now_s - t < cfg.urgent_hold_s);
+             let change = match s.order {

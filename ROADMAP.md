@@ -35,6 +35,10 @@ and `i686`. What each behaviour layer will do is specified in the
 - **Protocol 0.4:** the action flags `FIRE_COUNTERMEASURE`, `GEAR_UP` and `MELEE`.
 - **Simulator as a game stand-in (round SIM-1):** the `Terrain` hook, ballistic fire, stance and sprint kinematics,
   per-entity counters and the shared Conquest / Rush / Squad Deathmatch rules (`phase28_sim_world.rs`).
+- **Bot regression gate (round NM-AAA-5):** vehicles with a hull, yaw and footprint, seats and ceilings in the
+  simulator, a synthetic navigation world (`GridWorld`) with destructible parts, the scripted scenario suite and its
+  per-round metrics report (`nemesis-regress`), and a control patch per past bot bug that makes its scenario fail
+  (`regress/`, [how-to](docs/how-to/run-the-regression-gate.md)).
 
 ## Not planned until a host needs it
 - An out-of-process transport (`nemesis-ipc`: shared memory or sockets).

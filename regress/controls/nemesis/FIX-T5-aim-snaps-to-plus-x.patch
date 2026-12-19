@@ -1,0 +1,12 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..62e804e 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -2871,7 +2871,6 @@ impl AgentController for TacticalAgentManager {
+         // A tick that sets no aim keeps the current one (FIX-T5-BOTS): the channel's default is +x, so a bot standing
+         // with nothing in sight (or any branch that left the aim alone) snapped its view to +x and back the next
+         // time the aimer turned it (LIVE-TRAIN-5: 216 snaps on MP_005, 196 on MP_004, 32 on Wake with 0 fights).
+-        intents.aim.aim_dir = st.aimer.current();
+ 
+         // Evaluate kit/support role behaviors (Medic heal/revive, Engineer repair, Support resupply).
+         let support_goal = evaluate_kit_support(

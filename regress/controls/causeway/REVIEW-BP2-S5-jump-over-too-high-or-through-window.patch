@@ -1,0 +1,22 @@
+diff --git a/crates/causeway-build/src/links.rs b/crates/causeway-build/src/links.rs
+index a524119..e89cbf0 100644
+--- a/crates/causeway-build/src/links.rs
++++ b/crates/causeway-build/src/links.rs
+@@ -311,7 +311,7 @@ pub fn jumps(
+         return Vec::new();
+     }
+     // rounded up, as the class's step is (CW14): the field's tops are rounded up to the cell height
+-    let jump = jump_mm.div_ceil(p.cell_h_mm) as i32;
++    let jump = ((jump_mm + step_mm) / p.cell_h_mm) as i32;
+     let drop = (JUMP_MAX_DROP_MM / p.cell_h_mm) as i32;
+     let stand = p.stand;
+     // the class's diameter (both sides' erosion) and the obstacle, plus a cell each side for rounding
+@@ -459,7 +459,7 @@ pub fn jumps(
+                         let solid = || col.iter().filter(|s| s.area != AREA_WATER_SURFACE);
+                         let top = solid().map(|s| s.smax).filter(|&t| t - z <= jump).max();
+                         let Some(top) = top.filter(|&t| z - t <= drop) else { break };
+-                        if solid().any(|s| s.smax > top && s.smin < top + stand) {
++                        if solid().any(|s| s.smax > top && s.smin < top + if p.crouch > 0 { p.crouch } else { stand }) {
+                             break;
+                         }
+                         // a landing in the border: walkable floor columns, the class's radius past the obstacle,

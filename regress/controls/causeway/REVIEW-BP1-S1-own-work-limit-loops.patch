@@ -1,0 +1,23 @@
+diff --git a/crates/causeway-nemesis/src/lib.rs b/crates/causeway-nemesis/src/lib.rs
+index ea72d0d..eb6afa7 100644
+--- a/crates/causeway-nemesis/src/lib.rs
++++ b/crates/causeway-nemesis/src/lib.rs
+@@ -1221,7 +1221,8 @@ impl CausewayNav {
+                     let e = match e {
+                         MmError::UnknownClass | MmError::OffMesh => PlanError::OffMesh,
+                         // the planner's own limit is no budget cut (review BP1 S1): no path, not remembered
+-                        MmError::NoPath | MmError::WorkLimit => PlanError::NoPath,
++                        MmError::NoPath => PlanError::NoPath,
++                        MmError::WorkLimit => PlanError::WorkLimit,
+                     };
+                     self.pending.remove(&agent_id);
+                     self.failures_fresh += 1;
+@@ -1353,7 +1354,7 @@ impl CausewayNav {
+             // (a budget cut), so a search that hit the limit reports no path, not remembered (review BP1 S1)
+             Some(Err(MmError::WorkLimit)) => {
+                 self.failed.remove(&agent_id);
+-                return Err(PlanError::NoPath);
++                return Err(PlanError::WorkLimit);
+             }
+             Some(Err(e)) => {
+                 self.failures_fresh += 1;

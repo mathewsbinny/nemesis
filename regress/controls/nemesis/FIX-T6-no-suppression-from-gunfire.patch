@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..afd44b0 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -2307,7 +2307,7 @@ impl AgentController for TacticalAgentManager {
+         // against 486 s in the open).
+         if let Some(&n) = self.incoming_fire.get(&agent.entity_id) {
+             st.weapon
+-                .add_suppression(INCOMING_FIRE_SUPPRESSION * n.min(4) as f32);
++                .add_suppression(0.0 * INCOMING_FIRE_SUPPRESSION * n.min(4) as f32);
+         }
+         // Perch bookkeeping (NavWorld mode): hits dealt from the perch, and being hit while holding it.
+         if self.nav_world.is_some() && st.perch.perch.is_some() {

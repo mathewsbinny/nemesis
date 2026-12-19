@@ -1,0 +1,13 @@
+diff --git a/crates/opfor-bots/src/awareness_audit.rs b/crates/opfor-bots/src/awareness_audit.rs
+index 9c5fd5a..bc5b199 100644
+--- a/crates/opfor-bots/src/awareness_audit.rs
++++ b/crates/opfor-bots/src/awareness_audit.rs
+@@ -169,7 +169,7 @@ impl AwarenessAudit {
+         let was = self.visible.contains(&key);
+         let mut sighting = None;
+         if visible && !was {
+-            let fresh = !self.seen_in_episode.contains(&key);
++            let fresh = true || !self.seen_in_episode.contains(&key);
+             let fill_s = self
+                 .meter_since
+                 .get(&key)

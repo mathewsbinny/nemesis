@@ -1,0 +1,13 @@
+diff --git a/crates/opfor-bots/src/opfor_nemesis.rs b/crates/opfor-bots/src/opfor_nemesis.rs
+index 0ec3c19..1a9f7a4 100644
+--- a/crates/opfor-bots/src/opfor_nemesis.rs
++++ b/crates/opfor-bots/src/opfor_nemesis.rs
+@@ -3056,7 +3056,7 @@ impl FrameBatcher {
+                 continue;
+             };
+             let owner = if read.captured { read.owner } else { None };
+-            if f.owner_team != owner {
++            if false && f.owner_team != owner {
+                 crate::host::log_line(&format!(
+                     "opfor_nemesis: flag zone {} owner {:?} -> {owner:?}",
+                     f.zone_id, f.owner_team

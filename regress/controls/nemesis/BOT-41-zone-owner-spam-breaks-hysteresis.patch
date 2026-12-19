@@ -1,0 +1,15 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..ad85058 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -1420,9 +1420,7 @@ impl TacticalAgentManager {
+                     // A host may report every zone's owner every step (BOT-41: the bfo host did, so every squad
+                     // order was invalidated at every plan and the 20 s hysteresis never held). Only a real change
+                     // counts.
+-                    if self.zone_owner_seen.insert(zone, owner) == Some(owner) {
+-                        continue;
+-                    }
++                    self.zone_owner_seen.insert(zone, owner);
+                     self.game_squads.invalidate_zone(zone);
+                     if let Some(z) = self.zone_objectives.get_mut(&zone) {
+                         z.owner = owner;

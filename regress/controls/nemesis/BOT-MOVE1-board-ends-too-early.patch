@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/legs.rs b/crates/nemesis-ai/src/legs.rs
+index 190f934..a7cabf3 100644
+--- a/crates/nemesis-ai/src/legs.rs
++++ b/crates/nemesis-ai/src/legs.rs
+@@ -1134,7 +1134,7 @@ impl LegExecutor {
+             LegMode::Parachute => a.pos.z <= leg.end.z + 1.0 && plan_dist(a.pos, leg.end) <= 25.0,
+             LegMode::Foot if matches!(leg.exit, LegTransition::Board { .. }) => {
+                 let d = plan_dist(a.pos, leg.end);
+-                let stalled = now.0 >= self.best_at.0 + u64::from(self.tuning.board_stall_ticks);
++                let stalled = true;
+                 (d <= r.max(1.0) || (d <= self.tuning.board_arrive_m && stalled))
+                     && (a.pos.z - leg.end.z).abs() < 3.0
+             }

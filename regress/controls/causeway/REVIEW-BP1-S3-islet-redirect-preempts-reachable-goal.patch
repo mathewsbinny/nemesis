@@ -1,0 +1,12 @@
+diff --git a/crates/causeway-nemesis/src/lib.rs b/crates/causeway-nemesis/src/lib.rs
+index ea72d0d..cd05221 100644
+--- a/crates/causeway-nemesis/src/lib.rs
++++ b/crates/causeway-nemesis/src/lib.rs
+@@ -998,6 +998,7 @@ impl CausewayNav {
+             }
+             None => None,
+         };
++        let used: Option<f32> = None;
+         let ext = match used {
+             Some(r) => [r.min(ISLET_REACH[0]), r.min(ISLET_REACH[0]), r.min(ISLET_REACH[2])],
+             None => ISLET_REACH,

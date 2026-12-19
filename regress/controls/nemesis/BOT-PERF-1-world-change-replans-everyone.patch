@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/legs.rs b/crates/nemesis-ai/src/legs.rs
+index 190f934..c6f94bc 100644
+--- a/crates/nemesis-ai/src/legs.rs
++++ b/crates/nemesis-ai/src/legs.rs
+@@ -719,7 +719,7 @@ impl LegExecutor {
+             // replanning every agent on every change put all of them into one tick (MP_012GR with a collapse a
+             // second: 31 searches, a 370 ms step). Only a multimodal world checks its plans against its changes; with
+             // any other every change replans, as before.
+-            let touched = !nav.capabilities().multimodal
++            let touched = true || !nav.capabilities().multimodal
+                 || self.plan.as_ref().is_none_or(|p| {
+                     let _prof_check =
+                         nemesis_core::prof::scope(nemesis_core::prof::Phase::NavCheck);

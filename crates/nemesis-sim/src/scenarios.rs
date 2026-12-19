@@ -42,6 +42,7 @@ pub fn all() -> Vec<Scenario> {
         ("rush_stall_islet_mcom", rush_stall_islet_mcom),
         ("destruction_at_scale", destruction_at_scale),
         ("quiet_walk_keeps_its_aim", quiet_walk_keeps_its_aim),
+        ("seated_gunner_sweeps", seated_gunner_sweeps),
         ("defended_mcom", defended_mcom),
         ("conquest_neutral_flags", conquest_neutral_flags),
     ]
@@ -93,6 +94,9 @@ fn gap_field(clearance: f32) -> Built {
     b
 }
 
+/// A friendly tank at `at` and a soldier 3 m beside it whose objective lies past the boarding distance (lowered to
+/// 20 m here): the soldier boards the tank's driver seat by its own plan and drives (a bot the host seated has no
+/// ride plan: that is the open VEH-0 case, [`idle_pilot_seated_by_the_host`]).
 fn seated_tank(b: &mut Built, at: Vec3, yaw: f32) -> (EntityId, EntityId) {
     let tank = b.arena.spawn_vehicle(
         FactionId(1),
@@ -103,10 +107,14 @@ fn seated_tank(b: &mut Built, at: Vec3, yaw: f32) -> (EntityId, EntityId) {
         1.0e9,
     );
     b.world.register_vehicle(tank, 2);
-    let bot = b
-        .arena
-        .spawn_entity(FactionId(1), LocomotionDomain::Foot, at, 1.0e9, true);
-    b.arena.seat_now(bot, tank, 0);
+    b.world.board_min_m = 20.0;
+    let bot = b.arena.spawn_entity(
+        FactionId(1),
+        LocomotionDomain::Foot,
+        at + Vec3::new(0.0, 3.0, 0.0),
+        1.0e9,
+        true,
+    );
     (tank, bot)
 }
 
@@ -166,7 +174,8 @@ pub fn stuck_tank_under_fire() -> Outcome {
         &["VEH-0-tank-wedged-hold-for-fight"],
         Status::Open,
     );
-    o.note = "open: VEH-1 / CW-AAA-2 (reverse/unstick; hold_for_fight defeats the bail-out)";
+    o.note = "open: VEH-1 / CW-AAA-2 (reverse/unstick; hold_for_fight defeats the bail-out). Passes in the sim so far \
+         (2026-12-18: the crew got out): the live symptom is not reproduced offline yet";
     o.at_most(
         "tank_stuck_max_s",
         f64::from(v.stuck_run_max) * f64::from(DT),
@@ -182,7 +191,8 @@ fn corner_drive(report: YawReport, seed: u64) -> (f32, f32, crate::harness::Roun
     // A wall from (20, -40) to (20, 40): the way to the goal north-east runs round its north end.
     l.wall(19.75, -40.0, 20.25, 40.0, 3.0);
     let mut b = l.build(DT);
-    b.world.ground_clearance_m = 2.0;
+    // The tracked class: clear of walls by more than half the hull's length, so its corners swing free at a turn.
+    b.world.ground_clearance_m = 4.2;
     let (tank, bot) = seated_tank(&mut b, Vec3::new(0.0, 0.0, 0.0), 0.0);
     b.arena.set_yaw_report(report);
     let goal = Vec3::new(40.0, 0.0, 0.0);
@@ -273,7 +283,8 @@ pub fn idle_pilot_seated_by_the_host() -> Outcome {
         &["VEH-0-host-seated-pilot-idle"],
         Status::Open,
     );
-    o.note = "open: NM-AAA-2 (pilot for any seated heli)";
+    o.note = "open: NM-AAA-2 (pilot for any seated heli). Passes in the sim (2026-12-18: airborne after 1.8 s), so \
+         the live idle pilot is not reproduced offline: look at what the host feeds a seat it filled";
     o.at_most(
         "airborne_after_s",
         f64::from(airborne_at.unwrap_or(999.0)),
@@ -684,6 +695,65 @@ pub fn quiet_walk_keeps_its_aim() -> Outcome {
         Status::Fixed,
     );
     o.equal("aim_snaps", f64::from(snaps), 0.0);
+    o.rounds.push(r);
+    o
+}
+
+/// BOT-16: a gunner in a parked tank with nothing to fight sweeps its view, so it finds an enemy standing behind the
+/// hull (live on MP_005 a seated bot saw a target in 2% of its samples against 15% on foot: it stared where it last
+/// looked). The seat reports the gun's heading ([`YawReport::Aim`]); the enemy stands still and never fires, so
+/// nothing but the sweep turns the gun to it.
+pub fn seated_gunner_sweeps() -> Outcome {
+    let mut b = Layout::new([-60.0, -30.0], [60.0, 30.0], 1.0, 0.0).build(DT);
+    b.arena.set_yaw_report(YawReport::Aim);
+    let at = Vec3::new(0.0, 0.0, 0.0);
+    let tank = b.arena.spawn_vehicle(
+        FactionId(1),
+        VehicleKind::Ground(VehicleBody::tank()),
+        SeatLayout::new(&[false, true], 2.0),
+        at,
+        0.0,
+        1.0e9,
+    );
+    b.world.register_vehicle(tank, 2);
+    let gunner = b
+        .arena
+        .spawn_entity(FactionId(1), LocomotionDomain::Foot, at, 1.0e9, true);
+    b.arena.set_weapon(gunner, DEFAULT_RIFLE);
+    b.arena.seat_now(gunner, tank, 1);
+    b.arena.set_yaw(gunner, 0.0);
+    let enemy = b.arena.spawn_entity(
+        FactionId(2),
+        LocomotionDomain::Foot,
+        Vec3::new(-30.0, 4.0, 0.0),
+        1.0e9,
+        false,
+    );
+    let mut h = host(b, 1616);
+    h.run_for(40.0);
+    let r = h.report();
+    let fired = r
+        .teams
+        .iter()
+        .find(|t| t.team == 1)
+        .map_or(0, |t| t.rounds_fired);
+    let mut o = Outcome::new(
+        "seated_gunner_sweeps",
+        "A gunner in a parked tank with nothing in sight sweeps its view and finds the enemy behind the hull",
+        &["BOT-16-seated-bot-stares"],
+        Status::Fixed,
+    );
+    o.at_least("gunner_rounds_fired", f64::from(fired), 1.0)
+        .equal(
+            "gunner_still_seated",
+            f64::from(u8::from(h.arena.seat_of(gunner).is_some())),
+            1.0,
+        )
+        .equal(
+            "enemy_alive",
+            f64::from(u8::from(h.arena.entity(enemy).is_some())),
+            1.0,
+        );
     o.rounds.push(r);
     o
 }

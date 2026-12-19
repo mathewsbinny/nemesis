@@ -1,0 +1,14 @@
+diff --git a/crates/causeway-build/src/links.rs b/crates/causeway-build/src/links.rs
+index a524119..4b44052 100644
+--- a/crates/causeway-build/src/links.rs
++++ b/crates/causeway-build/src/links.rs
+@@ -411,7 +411,8 @@ pub fn jumps(
+     };
+     // a crossing from floor `a` (region `ra`) to floor `b` (region `rb`) over tops up to `tmax`, `k` columns long
+     let mut cross = |ra: u32, rb: u32, a: Cell, b: Cell, tmax: i32, k: i32| {
+-        let (fwd, back) = (legal(a.2, b.2, tmax), legal(b.2, a.2, tmax));
++        let either = legal(a.2, b.2, tmax) || legal(b.2, a.2, tmax);
++        let (fwd, back) = (either, either);
+         if fwd {
+             offer(ra, rb, (!back, k), a, b);
+         }

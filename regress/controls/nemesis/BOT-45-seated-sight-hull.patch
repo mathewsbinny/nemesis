@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/perception.rs b/crates/nemesis-ai/src/perception.rs
+index 88f90f0..6b30e4c 100644
+--- a/crates/nemesis-ai/src/perception.rs
++++ b/crates/nemesis-ai/src/perception.rs
+@@ -849,7 +849,7 @@ impl BeliefState {
+         if nav.visible(eye, head) != Some(false) {
+             return true;
+         }
+-        if !seated && !target_in_hull {
++        if seated || !target_in_hull {
+             return false;
+         }
+         let from = if seated {

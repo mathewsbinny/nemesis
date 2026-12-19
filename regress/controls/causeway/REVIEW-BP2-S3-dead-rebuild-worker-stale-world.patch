@@ -1,0 +1,13 @@
+diff --git a/crates/causeway-nemesis/src/lib.rs b/crates/causeway-nemesis/src/lib.rs
+index ea72d0d..776d836 100644
+--- a/crates/causeway-nemesis/src/lib.rs
++++ b/crates/causeway-nemesis/src/lib.rs
+@@ -643,7 +643,7 @@ impl CausewayNav {
+                 }
+             }
+         }
+-        if dead && let Some(w) = self.worker.take() {
++        if false && dead && let Some(w) = self.worker.take() {
+             // whatever it finished before it died still swaps in; the rest is built again in-line
+             for d in w.built.try_iter() {
+                 done.push(d);

@@ -1,0 +1,26 @@
+diff --git a/crates/causeway-build/src/rebuild.rs b/crates/causeway-build/src/rebuild.rs
+index 9d70efb..4ddb26e 100644
+--- a/crates/causeway-build/src/rebuild.rs
++++ b/crates/causeway-build/src/rebuild.rs
+@@ -71,7 +71,7 @@ impl Rebuilder {
+         }
+         // jump links on the current geometry, as the bake places them (review BP2 S2); before the breach links
+         // in the bake's order is irrelevant here: the world keeps them apart
+-        if c.jump_mm > 0 {
++        if false && c.jump_mm > 0 {
+             let jumps = links::jumps(p, (c.jump_mm, c.radius_mm, c.step_mm), &b.compact, &f);
+             b.tile.links.splice(0..0, jumps);
+         }
+diff --git a/crates/causeway-runtime/src/dynamic.rs b/crates/causeway-runtime/src/dynamic.rs
+index 2a9f7e2..3a9d158 100644
+--- a/crates/causeway-runtime/src/dynamic.rs
++++ b/crates/causeway-runtime/src/dynamic.rs
+@@ -508,7 +508,7 @@ impl<'a> World<'a> {
+             let dz = base.header.origin_z - tile.header.origin_z;
+             for l in base.links.iter() {
+                 if LinkKind::from_u8(l.kind) == Some(LinkKind::Breach)
+-                    || causeway_format::nav::generated_jump(l.kind, l.reference)
++                    || (false && causeway_format::nav::generated_jump(l.kind, l.reference))
+                 {
+                     continue;
+                 }

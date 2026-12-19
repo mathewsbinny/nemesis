@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/legs.rs b/crates/nemesis-ai/src/legs.rs
+index 190f934..b15b4b3 100644
+--- a/crates/nemesis-ai/src/legs.rs
++++ b/crates/nemesis-ai/src/legs.rs
+@@ -671,7 +671,7 @@ impl LegExecutor {
+         if !a.in_vehicle && self.seated.is_some() && self.phase != LegPhase::Boarding {
+             self.seated = None;
+         }
+-        if self.seated_off_plan(a, now, out) {
++        if false && self.seated_off_plan(a, now, out) {
+             return LegStatus::Running;
+         }
+         let Some(goal) = goal else {

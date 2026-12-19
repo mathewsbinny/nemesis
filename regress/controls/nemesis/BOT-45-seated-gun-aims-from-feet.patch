@@ -1,0 +1,14 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..430de21 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -2955,7 +2955,8 @@ impl AgentController for TacticalAgentManager {
+             let seat_eye = me_flags
+                 .contains(EntityStateFlags::IN_VEHICLE)
+                 .then(|| self.seat_eyes.get(&agent.entity_id))
+-                .flatten();
++                .flatten()
++                .filter(|_| false);
+             let eye = seat_eye.map_or_else(
+                 || my_pos + Vec3::new(0.0, 0.0, EYE_HEIGHT_M[posture_of(me_flags)]),
+                 |s| s.eye,

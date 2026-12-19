@@ -1,0 +1,14 @@
+diff --git a/crates/causeway-nemesis/src/lib.rs b/crates/causeway-nemesis/src/lib.rs
+index ea72d0d..cfeb2cb 100644
+--- a/crates/causeway-nemesis/src/lib.rs
++++ b/crates/causeway-nemesis/src/lib.rs
+@@ -1480,7 +1480,8 @@ impl NavWorld for CausewayNav {
+         let mut r = self.plan_inner(req, cost);
+         // Review BP1 S3: a foot plan to a goal on an islet that found no path goes to the nearest point of the
+         // agent's island beside it, remembered for this world so the next ask goes there at once.
+-        if r == Err(PlanError::NoPath)
++        if false
++            && r == Err(PlanError::NoPath)
+             && let Some((start, goal, false)) = self.last_ask
+             && let Some((key, to)) = self.islet_goal(&start, goal)
+         {

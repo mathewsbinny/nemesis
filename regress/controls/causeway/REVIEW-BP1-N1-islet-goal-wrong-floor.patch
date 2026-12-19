@@ -1,0 +1,13 @@
+diff --git a/crates/causeway-nemesis/src/lib.rs b/crates/causeway-nemesis/src/lib.rs
+index ea72d0d..af1981c 100644
+--- a/crates/causeway-nemesis/src/lib.rs
++++ b/crates/causeway-nemesis/src/lib.rs
+@@ -82,7 +82,7 @@ const OBJECTIVE_NEAR: f32 = 3.0;
+ 
+ /// Height counts this many times plan distance when choosing an islet goal's replacement (review BP1 N1: the same
+ /// floor before the one below).
+-const ISLET_Z_WEIGHT: f64 = 3.0;
++const ISLET_Z_WEIGHT: f64 = 1.0;
+ 
+ fn v3(p: NVec3) -> [f32; 3] {
+     [p.x, p.y, p.z]

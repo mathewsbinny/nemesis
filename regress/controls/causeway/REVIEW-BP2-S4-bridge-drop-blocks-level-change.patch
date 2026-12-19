@@ -1,0 +1,13 @@
+diff --git a/crates/causeway-nemesis/src/lib.rs b/crates/causeway-nemesis/src/lib.rs
+index ea72d0d..678e431 100644
+--- a/crates/causeway-nemesis/src/lib.rs
++++ b/crates/causeway-nemesis/src/lib.rs
+@@ -236,7 +236,7 @@ impl RebuildWorker {
+         let thread =
+             std::thread::Builder::new().name("causeway-rebuild".into()).stack_size(WORKER_STACK).spawn(move || {
+                 for job in rx {
+-                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
++                    if false && stop.load(std::sync::atomic::Ordering::Relaxed) {
+                         break;
+                     }
+                     let tile = builder.build(&job);

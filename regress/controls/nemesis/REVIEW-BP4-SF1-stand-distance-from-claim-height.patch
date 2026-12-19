@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/objective_use.rs b/crates/nemesis-ai/src/objective_use.rs
+index 5f1ce8a..ba9ba16 100644
+--- a/crates/nemesis-ai/src/objective_use.rs
++++ b/crates/nemesis-ai/src/objective_use.rs
+@@ -233,7 +233,7 @@ fn stand_point(
+     clear: &dyn Fn(Vec3, Vec3) -> bool,
+ ) -> Vec3 {
+     let floor = ground(point.position);
+-    let floor_z = floor.map_or(feet_z, |g| g.z);
++    let floor_z = feet_z;
+     let d =
+         (r * t.stand_share).min(flat_reach(r, floor_z - point.position.z, t.radius_margin_m) * 0.8);
+     let behind = Vec3::new(

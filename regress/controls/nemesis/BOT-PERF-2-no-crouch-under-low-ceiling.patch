@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..6b1c18f 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -3980,7 +3980,7 @@ impl AgentController for TacticalAgentManager {
+                         LocomotionDomain::Foot,
+                     )
+                 })
+-                .fold(NavPosture::Stand, lower_posture);
++                .fold(NavPosture::Stand, |a, _| a);
+             match need {
+                 NavPosture::Stand => {}
+                 NavPosture::Crouch => {

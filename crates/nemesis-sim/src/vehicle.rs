@@ -351,8 +351,18 @@ mod tests {
         let max_x = pts.iter().map(|p| p.x).fold(f32::MIN, f32::max);
         let max_y = pts.iter().map(|p| p.y).fold(f32::MIN, f32::max);
         assert!((max_x - b.half_length_m).abs() < 1e-4 && (max_y - b.half_width_m).abs() < 1e-4);
-        for w in pts.windows(2) {
-            assert!(w[0].distance(w[1]) <= 8.0);
+        // every point on the hull's edge, none more than 0.25 m from its nearest neighbour
+        for (i, p) in pts.iter().enumerate() {
+            let on_edge = (p.x.abs() - b.half_length_m).abs() < 1e-4
+                || (p.y.abs() - b.half_width_m).abs() < 1e-4;
+            assert!(on_edge, "{p:?}");
+            let gap = pts
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, q)| q.distance(*p))
+                .fold(f32::MAX, f32::min);
+            assert!(gap <= 0.25 + 1e-4, "{p:?} {gap}");
         }
     }
 }

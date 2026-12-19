@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..4675806 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -3968,7 +3968,7 @@ impl AgentController for TacticalAgentManager {
+             let dir = Vec3::new(d.x, d.y, 0.0).normalize_or_zero();
+             let speed = intents.locomotion.desired_speed;
+             let steps = if speed > 0.1 && dir.length_sq() > 0.5 {
+-                let reach = CEILING_LOOKAHEAD_M.max(speed * CEILING_LEAD_S + CEILING_BODY_M);
++                let reach = CEILING_LOOKAHEAD_M.max(0.0 * (speed * CEILING_LEAD_S + CEILING_BODY_M));
+                 (reach / CEILING_STEP_M).ceil() as usize
+             } else {
+                 0

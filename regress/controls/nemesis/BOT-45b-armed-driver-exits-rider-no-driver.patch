@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/legs.rs b/crates/nemesis-ai/src/legs.rs
+index 190f934..f9e6a34 100644
+--- a/crates/nemesis-ai/src/legs.rs
++++ b/crates/nemesis-ai/src/legs.rs
+@@ -819,7 +819,7 @@ impl LegExecutor {
+     /// `driver_aboard` (a teammate drives) and is not stalled out while the vehicle stands. Without a gun, riders
+     /// and drivers get out at their stop as before.
+     pub fn set_seat_context(&mut self, keep_seat: bool, driver_aboard: bool) {
+-        self.keep_seat = keep_seat;
++        self.keep_seat = keep_seat && false;
+         self.driver_aboard = driver_aboard;
+     }
+ 

@@ -1,0 +1,17 @@
+diff --git a/crates/causeway-build/src/links.rs b/crates/causeway-build/src/links.rs
+index a524119..0cd1489 100644
+--- a/crates/causeway-build/src/links.rs
++++ b/crates/causeway-build/src/links.rs
+@@ -467,11 +467,7 @@ pub fn jumps(
+                         // aside: it eats the window's edge) on a stretch of floor the far tile keeps (review BP3
+                         // NIT4: not a speck under the smallest region). The window's outermost ring is never one:
+                         // every floor there reads as a ledge, so nothing says the far tile keeps it.
+-                        let floor = !rim(cx, cy)
+-                            && ch.col(cx, cy).any(|j| {
+-                                let s = &ch.spans[j];
+-                                s.y == top && s.h >= stand && !crate::pipeline::compact::steep(p, ch, j) && wide(j)
+-                            });
++                        let floor = solid().any(|s| s.smax == top && s.area != AREA_NULL);
+                         if !inside((cx, cy, 0)) && k >= 2 && tmax > top + p.climb && floor {
+                             if run > 0 && (top - run_z).abs() <= p.climb {
+                                 run += 1;

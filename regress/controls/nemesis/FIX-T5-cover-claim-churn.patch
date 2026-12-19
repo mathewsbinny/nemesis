@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/cover.rs b/crates/nemesis-ai/src/cover.rs
+index 85203a2..5c70f9e 100644
+--- a/crates/nemesis-ai/src/cover.rs
++++ b/crates/nemesis-ai/src/cover.rs
+@@ -672,7 +672,7 @@ impl CoverState {
+                 // Another intent out-scored cover: no new search for the full pause. Without it a spot was claimed
+                 // and given up again every tick while the fight out-scored cover (LIVE-TRAIN-5 MP_005: 20,399 claims,
+                 // 20,392 superseded, 3 arrivals).
+-                self.retry_at = Tick(now.0 + t.retry_ticks);
++                self.retry_at = now;
+             }
+             _ => {}
+         }

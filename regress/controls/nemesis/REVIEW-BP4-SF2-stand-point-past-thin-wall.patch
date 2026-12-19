@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/objective_use.rs b/crates/nemesis-ai/src/objective_use.rs
+index 5f1ce8a..3e5c1fb 100644
+--- a/crates/nemesis-ai/src/objective_use.rs
++++ b/crates/nemesis-ai/src/objective_use.rs
+@@ -272,7 +272,7 @@ fn stand_point(
+             && flat(g, point.position) + t.arrive_slack_m
+                 <= t.near_m
+                     .min(flat_reach(r, g.z - point.position.z, t.radius_margin_m) + 0.5)
+-            && floor.is_none_or(|fl| clear(fl, g))
++            && (true || floor.is_none_or(|fl| clear(fl, g)))
+         {
+             return g;
+         }

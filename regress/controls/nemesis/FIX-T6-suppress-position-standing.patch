@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..94df8cc 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -3649,7 +3649,7 @@ impl AgentController for TacticalAgentManager {
+                     Vec3::new(g.x - my_pos.x, g.y - my_pos.y, 0.0).length() <= ROUTE_POSTURE_M
+                 })
+             {
+-                intents.locomotion.crouch = true;
++                intents.locomotion.crouch = intents.locomotion.crouch;
+             }
+             // At the cover spot (round BOT-44): step into it or out to peek, crouch behind half cover, heal.
+             if let Some(o) = cover_order {

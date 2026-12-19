@@ -1,0 +1,16 @@
+diff --git a/crates/opfor-bots/src/opfor_nemesis.rs b/crates/opfor-bots/src/opfor_nemesis.rs
+index 0ec3c19..30fca37 100644
+--- a/crates/opfor-bots/src/opfor_nemesis.rs
++++ b/crates/opfor-bots/src/opfor_nemesis.rs
+@@ -978,10 +978,7 @@ impl OpforNemesisAdapter {
+     /// tank out of sight was the top threat counted as blind).
+     fn fight_target(&self, agent: nemesis_proto::AgentId) -> Option<&nemesis_ai::ContactRecord> {
+         let belief = self.manager.belief_for(agent)?;
+-        self.manager
+-            .target_choice(agent)
+-            .and_then(|c| belief.contacts().find(|r| r.entity_id == c.target))
+-            .or_else(|| belief.primary_threat())
++        belief.primary_threat()
+     }
+ 
+     /// One bot's fight state for the combat log: last intent, whether it was told to fire, contacts, contacts in

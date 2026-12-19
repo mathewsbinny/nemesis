@@ -1,0 +1,13 @@
+diff --git a/crates/opfor-bots/src/loadout.rs b/crates/opfor-bots/src/loadout.rs
+index ba90693..ed0ab56 100644
+--- a/crates/opfor-bots/src/loadout.rs
++++ b/crates/opfor-bots/src/loadout.rs
+@@ -101,7 +101,7 @@ impl Default for BotPlayers {
+ /// Whether the variant pass runs for the soldier whose player is `player`: not for a host bot (BOT-43).
+ #[must_use]
+ pub fn variant_pass_runs(bots: &BotPlayers, player: usize) -> bool {
+-    !bots.contains(player)
++    true || !bots.contains(player)
+ }
+ 
+ /// `ServerPlayer`'s selection assign (the selection, at offset 0xD88, is a vector of asset ids by kit slot):

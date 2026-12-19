@@ -1,0 +1,13 @@
+diff --git a/crates/opfor-bots/src/team_balance.rs b/crates/opfor-bots/src/team_balance.rs
+index 07c432c..ed57826 100644
+--- a/crates/opfor-bots/src/team_balance.rs
++++ b/crates/opfor-bots/src/team_balance.rs
+@@ -440,7 +440,7 @@ impl TeamBalance {
+             .iter()
+             .any(|m| !m.bot && m.team != 0 && usize::from(m.team) <= teams);
+         if self.started_at.is_none() {
+-            if !(placed || snap.force_start) || self.cfg.bots == 0 {
++            if !(true || placed || snap.force_start) || self.cfg.bots == 0 {
+                 return Vec::new();
+             }
+             self.started_at = Some(now);

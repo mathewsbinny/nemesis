@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/legs.rs b/crates/nemesis-ai/src/legs.rs
+index 190f934..06370c2 100644
+--- a/crates/nemesis-ai/src/legs.rs
++++ b/crates/nemesis-ai/src/legs.rs
+@@ -548,7 +548,7 @@ impl LegExecutor {
+                 self.stats.deferred += 1;
+                 self.retry_at = Tick(now.0 + 1);
+                 if let Some(o) = old {
+-                    if nav.check_plan(o.id, a.entity, now).is_ok() {
++                    if false && nav.check_plan(o.id, a.entity, now).is_ok() {
+                         // still valid: follow it meanwhile and ask again next tick
+                         self.plan = Some(o);
+                         self.replan_next = true;

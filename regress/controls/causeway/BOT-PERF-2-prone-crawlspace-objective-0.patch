@@ -1,0 +1,13 @@
+diff --git a/crates/causeway-build/src/pipeline/params.rs b/crates/causeway-build/src/pipeline/params.rs
+index 9df5564..f015615 100644
+--- a/crates/causeway-build/src/pipeline/params.rs
++++ b/crates/causeway-build/src/pipeline/params.rs
+@@ -122,7 +122,7 @@ impl ClassParams {
+         } else {
+             0
+         };
+-        let prone = if crouch > 0 && c.flags & CLASS_PRONE != 0 && PRONE_HEIGHT_MM < c.crouch_height_mm {
++        let prone = if crouch > 0 && (true || c.flags & CLASS_PRONE != 0) && PRONE_HEIGHT_MM < c.crouch_height_mm {
+             ceil_h(PRONE_HEIGHT_MM)
+         } else {
+             0

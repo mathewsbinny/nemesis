@@ -1,0 +1,17 @@
+diff --git a/crates/nemesis-ai/src/motor.rs b/crates/nemesis-ai/src/motor.rs
+index 9198e8d..d22594c 100644
+--- a/crates/nemesis-ai/src/motor.rs
++++ b/crates/nemesis-ai/src/motor.rs
+@@ -901,11 +901,7 @@ impl WeaponTracker {
+             // The game's reload takes 2 - 3 s: press again only after that.
+             self.reload_duration_ticks = self.reload_duration_ticks.max(75);
+         }
+-        self.ammo_in_mag = r.in_mag;
+-        if self.reload_ticks_remaining > 0 && r.in_mag > 0 && r.in_mag >= self.mag_capacity {
+-            self.reload_ticks_remaining = 0;
+-        }
+-        self.game = Some(r);
++        let _ = r.in_mag;
+     }
+ 
+     /// The host stopped reading a weapon (round BOT-45b): the agent sat down in a vehicle seat without a gun of its

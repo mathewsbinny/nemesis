@@ -1,0 +1,12 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..79ff6f3 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -3958,7 +3958,6 @@ impl AgentController for TacticalAgentManager {
+         // Not on a jump (a stuck escape's or a ledge's: the jump goes up, a crouch would cancel it; review BP4 N2).
+         if domain == LocomotionDomain::Foot
+             && !in_vehicle
+-            && !intents.locomotion.jump
+             && let Some(w) = self.nav_world.as_deref()
+         {
+             // under the bot, then every CEILING_STEP_M ahead (a crouch-high gap can be a wall's thickness wide), as

@@ -1,0 +1,3 @@
+regress/controls/** -text
+regress/*.sh text eol=lf
+regress/bugs.tsv text eol=lf

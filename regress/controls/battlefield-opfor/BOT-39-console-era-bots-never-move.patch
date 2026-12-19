@@ -1,0 +1,17 @@
+diff --git a/crates/opfor-bots/src/hpd_world.rs b/crates/opfor-bots/src/hpd_world.rs
+index bc9798d..75ee175 100644
+--- a/crates/opfor-bots/src/hpd_world.rs
++++ b/crates/opfor-bots/src/hpd_world.rs
+@@ -28,10 +28,10 @@ use crate::hpd_nav::{HpdRouteGraph, fb_to_nemesis};
+ /// The spatial index's cell, metres.
+ pub const INDEX_CELL_M: f32 = 16.0;
+ /// A start further than this (horizontally) from every node is off the graph, metres.
+-pub const START_SNAP_M: f32 = 40.0;
++pub const START_SNAP_M: f32 = 2.0;
+ /// A goal further than this from every node is off the graph, metres (a capture point's centre may stand on a roof
+ /// or a plinth the graph does not reach; its capture radius is larger than the walk to the nearest node).
+-pub const GOAL_SNAP_M: f32 = 60.0;
++pub const GOAL_SNAP_M: f32 = 2.0;
+ /// Nodes more than this above or below a point are not its neighbours when a closer-height one exists, metres.
+ pub const HEIGHT_WINDOW_M: f32 = 6.0;
+ /// The goal itself ends the leg when it is this close to its node (horizontally), metres; else the node does.

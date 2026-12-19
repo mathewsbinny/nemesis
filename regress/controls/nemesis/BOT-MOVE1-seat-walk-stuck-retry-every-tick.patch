@@ -1,0 +1,12 @@
+diff --git a/crates/nemesis-ai/src/legs.rs b/crates/nemesis-ai/src/legs.rs
+index 190f934..98d14a7 100644
+--- a/crates/nemesis-ai/src/legs.rs
++++ b/crates/nemesis-ai/src/legs.rs
+@@ -452,7 +452,6 @@ impl LegExecutor {
+                     Vec3::new(d.y, -d.x, 0.0)
+                 };
+                 self.unstick_dir = (side - d.scale(0.5)).normalize_or_zero();
+-                self.unstick_until = Tick(now.0 + u64::from(t.unstick_ticks));
+             }
+             _ => {
+                 self.stats.stuck_blocks += 1;

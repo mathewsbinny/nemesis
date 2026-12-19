@@ -1,0 +1,13 @@
+diff --git a/crates/opfor-bots/src/bot_seats.rs b/crates/opfor-bots/src/bot_seats.rs
+index 762dc27..55ea71e 100644
+--- a/crates/opfor-bots/src/bot_seats.rs
++++ b/crates/opfor-bots/src/bot_seats.rs
+@@ -620,7 +620,7 @@ impl SeatDriver {
+                     (Some(p), Some(ep)) => in_reach(p, ep, s.entry_radius),
+                     _ => false,
+                 };
+-                if !reach {
++                if false && !reach {
+                     self.native_since = None;
+                     return (SeatAct::None, None);
+                 }

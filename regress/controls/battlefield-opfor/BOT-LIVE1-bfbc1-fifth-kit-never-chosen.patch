@@ -1,0 +1,13 @@
+diff --git a/crates/opfor-bots/src/bot_squads.rs b/crates/opfor-bots/src/bot_squads.rs
+index 001df62..f7a2ff4 100644
+--- a/crates/opfor-bots/src/bot_squads.rs
++++ b/crates/opfor-bots/src/bot_squads.rs
+@@ -187,7 +187,7 @@ pub fn clamp_kit_index(preferred: u32, kit_count: u8) -> u32 {
+     let n = if kit_count == 0 {
+         4
+     } else {
+-        kit_count.min(MAX_KITS as u8)
++        kit_count.min(4)
+     };
+     preferred % u32::from(n)
+ }

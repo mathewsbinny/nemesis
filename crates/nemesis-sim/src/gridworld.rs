@@ -17,7 +17,7 @@
 //! Counters ([`GridCounters`]) are shared through an `Rc`, so a scenario reads them after it gave the world to the
 //! agents' manager.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::rc::Rc;
 
@@ -142,6 +142,20 @@ pub struct GridWorld {
     budget_tick: u64,
     budget_used: u32,
     pub counters: Rc<GridCounters>,
+    /// Build edits (walls, floors, water) so far: part of the regions' cache key.
+    edits: u64,
+    /// Per mode: its free cells and their connected regions at one world state (searches use the mask, and a goal
+    /// in another region than the start is `NoPath` without a search: an islet answers at once, as causeway's
+    /// island test does).
+    regions: RefCell<BTreeMap<u8, Rc<Regions>>>,
+}
+
+/// One mode's free cells and connected regions, and the world state they were taken at.
+#[derive(Debug)]
+struct Regions {
+    key: (u64, u64, u32, u32, u32),
+    free: Vec<bool>,
+    label: Vec<u32>,
 }
 
 impl GridWorld {
@@ -186,6 +200,8 @@ impl GridWorld {
             budget_tick: 0,
             budget_used: 0,
             counters: Rc::new(GridCounters::default()),
+            edits: 0,
+            regions: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -227,6 +243,7 @@ impl GridWorld {
 
     /// A wall over `area` (plan), `height` metres over the floor, optionally a destructible part.
     pub fn add_wall(&mut self, area: Aabb, height: f32, part: Option<(PartKey, PartEffect)>) {
+        self.edits += 1;
         if let Some((k, effect)) = part {
             self.parts.insert(
                 k,
@@ -258,6 +275,7 @@ impl GridWorld {
 
     /// The floor over `area` at `z` (a platform, a storey, a pit).
     pub fn set_floor(&mut self, area: Aabb, z: f32) {
+        self.edits += 1;
         for i in self.cells_in(area) {
             self.cells[i].floor = z;
         }
@@ -265,6 +283,7 @@ impl GridWorld {
 
     /// Water over `area`.
     pub fn add_water(&mut self, area: Aabb) {
+        self.edits += 1;
         for i in self.cells_in(area) {
             self.cells[i].water = true;
         }
@@ -425,7 +444,14 @@ impl GridWorld {
         best.map(|(_, i)| i)
     }
 
-    fn neighbours(&self, i: usize, mode: LegMode, out: &mut Vec<(usize, f32)>) {
+    /// The 8 neighbours of cell `i` a move of `mode` may enter (`free`: the mode's free test), with the step lengths.
+    fn neighbours_by(
+        &self,
+        i: usize,
+        mode: LegMode,
+        free: &dyn Fn(usize) -> bool,
+        out: &mut Vec<(usize, f32)>,
+    ) {
         out.clear();
         let (x0, y0) = ((i % self.nx) as i64, (i / self.nx) as i64);
         let z0 = self.cells[i].floor;
@@ -444,14 +470,14 @@ impl GridWorld {
                 continue;
             }
             let j = y as usize * self.nx + x as usize;
-            if !self.free(j, mode) {
+            if !free(j) {
                 continue;
             }
             if dx != 0 && dy != 0 {
                 // No corner cutting.
                 let a = y0 as usize * self.nx + x as usize;
                 let b = y as usize * self.nx + x0 as usize;
-                if !self.free(a, mode) || !self.free(b, mode) {
+                if !free(a) || !free(b) {
                     continue;
                 }
             }
@@ -469,6 +495,48 @@ impl GridWorld {
         }
     }
 
+    /// `mode`'s free cells and connected regions now (built again after any change to the world or its clearances).
+    fn regions(&self, mode: LegMode) -> Rc<Regions> {
+        let key = (
+            self.version,
+            self.edits,
+            self.foot_clearance_m.to_bits(),
+            self.ground_clearance_m.to_bits(),
+            self.max_step_m.to_bits(),
+        );
+        if let Some(r) = self.regions.borrow().get(&(mode as u8))
+            && r.key == key
+        {
+            return Rc::clone(r);
+        }
+        let n = self.cells.len();
+        let free: Vec<bool> = (0..n).map(|i| self.free(i, mode)).collect();
+        let mut label = vec![u32::MAX; n];
+        let mut next = 0u32;
+        let mut stack = Vec::new();
+        let mut nb = Vec::with_capacity(8);
+        for s in 0..n {
+            if !free[s] || label[s] != u32::MAX {
+                continue;
+            }
+            label[s] = next;
+            stack.push(s);
+            while let Some(i) = stack.pop() {
+                self.neighbours_by(i, mode, &|j| free[j], &mut nb);
+                for &(j, _) in &nb {
+                    if label[j] == u32::MAX {
+                        label[j] = next;
+                        stack.push(j);
+                    }
+                }
+            }
+            next += 1;
+        }
+        let r = Rc::new(Regions { key, free, label });
+        self.regions.borrow_mut().insert(mode as u8, Rc::clone(&r));
+        r
+    }
+
     /// A* from cell `s` to cell `g`; the cells in order.
     fn search(
         &self,
@@ -478,15 +546,19 @@ impl GridWorld {
         cost: &dyn CostOverlay,
     ) -> Result<Vec<usize>, PlanError> {
         bump(&self.counters.searches);
+        let regions = self.regions(mode);
+        if regions.label[s] != regions.label[g] {
+            return Err(PlanError::NoPath);
+        }
         let goal = self.center(g);
         let h = |i: usize| {
             let c = self.center(i);
             Vec3::new(c.x - goal.x, c.y - goal.y, 0.0).length()
         };
         let mut open = BinaryHeap::new();
-        let mut best: BTreeMap<usize, f32> = BTreeMap::new();
-        let mut came: BTreeMap<usize, usize> = BTreeMap::new();
-        best.insert(s, 0.0);
+        let mut best = vec![f32::INFINITY; self.cells.len()];
+        let mut came = vec![usize::MAX; self.cells.len()];
+        best[s] = 0.0;
         open.push(Open {
             f: h(s),
             g: 0.0,
@@ -501,14 +573,14 @@ impl GridWorld {
                     .set(self.counters.expansions.get() + expanded);
                 let mut path = vec![g];
                 let mut at = g;
-                while let Some(&p) = came.get(&at) {
-                    path.push(p);
-                    at = p;
+                while came[at] != usize::MAX {
+                    at = came[at];
+                    path.push(at);
                 }
                 path.reverse();
                 return Ok(path);
             }
-            if best.get(&cell).is_some_and(|b| gc > *b) {
+            if gc > best[cell] {
                 continue;
             }
             expanded += 1;
@@ -518,13 +590,13 @@ impl GridWorld {
                     .set(self.counters.expansions.get() + expanded);
                 return Err(PlanError::NoPath);
             }
-            self.neighbours(cell, mode, &mut nb);
+            self.neighbours_by(cell, mode, &|j| regions.free[j], &mut nb);
             for &(j, len) in &nb {
                 let extra = cost.cost_per_mille(mode, self.center(j)) as f32 / 1000.0;
                 let ng = gc + len * (1.0 + extra);
-                if best.get(&j).is_none_or(|b| ng < *b) {
-                    best.insert(j, ng);
-                    came.insert(j, cell);
+                if ng < best[j] {
+                    best[j] = ng;
+                    came[j] = cell;
                     open.push(Open {
                         f: ng + h(j),
                         g: ng,

@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..deb184a 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -2742,7 +2742,7 @@ impl AgentController for TacticalAgentManager {
+         };
+ 
+         let prof_cover = nemesis_core::prof::scope(nemesis_core::prof::Phase::Cover);
+-        let cover_pos = if nav_cover {
++        let cover_pos = if nav_cover && false {
+             match (primary, self.nav_world.as_deref()) {
+                 (Some(p), Some(nw)) => {
+                     let version = nw.version();

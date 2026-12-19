@@ -1,0 +1,17 @@
+diff --git a/crates/nemesis-nav/src/conformance.rs b/crates/nemesis-nav/src/conformance.rs
+index a8185b9..86f0a9d 100644
+--- a/crates/nemesis-nav/src/conformance.rs
++++ b/crates/nemesis-nav/src/conformance.rs
+@@ -538,8 +538,11 @@ fn plans<W: NavWorld>(make: &dyn Fn() -> W, site: &Site, r: &mut Report) {
+                 )
+             })
+             .collect();
+-        for (&(id, entity), (before, refined)) in held.iter().zip(checked) {
++        let _ = checked;
++        for &(id, entity) in &held {
+             let now = site.now;
++            let before = w.check_plan(id, entity, now);
++            let refined = w.refine_leg(id, 0, None).map(|l| l.refined);
+             w.release_plan(id, entity);
+             let after = w.check_plan(id, entity, now);
+             let refine_after = w.refine_leg(id, 0, None);

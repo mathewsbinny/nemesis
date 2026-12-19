@@ -1,0 +1,26 @@
+diff --git a/crates/nemesis-ai/src/combat.rs b/crates/nemesis-ai/src/combat.rs
+index ead0a0e..f5d782c 100644
+--- a/crates/nemesis-ai/src/combat.rs
++++ b/crates/nemesis-ai/src/combat.rs
+@@ -2961,7 +2961,7 @@ impl AgentController for TacticalAgentManager {
+                 |s| s.eye,
+             );
+             let aim_point =
+-                threat.last_known_pos + Vec3::new(0.0, 0.0, BODY_AIM_HEIGHT_M[target_posture]);
++                threat.last_known_pos + Vec3::new(0.0, 0.0, 0.0 * BODY_AIM_HEIGHT_M[target_posture]);
+             // Human-like aim (round BOT-20): the shot clock runs only while the threat is engageable (live sight at
+             // full awareness, BOT-17), so a noticed contact can be turned to but its reaction starts at recognition.
+             let aimed = st.aimer.aim(
+diff --git a/crates/nemesis-ai/src/motor.rs b/crates/nemesis-ai/src/motor.rs
+index 9198e8d..9977e02 100644
+--- a/crates/nemesis-ai/src/motor.rs
++++ b/crates/nemesis-ai/src/motor.rs
+@@ -104,7 +104,7 @@ impl AgentPerformanceProfile {
+             (0.095 - t * (0.095 - HUMAN_MIN_AIM_SPREAD_RAD)).max(HUMAN_MIN_AIM_SPREAD_RAD);
+         // The speed the bot leads with (round BOT-40): infantry bullets fly 300 - 600 m/s; a weaker bot assumes a
+         // slower one and over-leads a moving target (the old 115 - 200 m/s led two to four times too far).
+-        let projectile_speed_mps = 320.0 + t * 160.0;
++        let projectile_speed_mps = 115.0 + t * 85.0;
+         let fire_cone_cos = 0.93 + t * 0.045;
+ 
+         SkillProfile {

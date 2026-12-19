@@ -1,0 +1,15 @@
+diff --git a/crates/nemesis-ai/src/legs.rs b/crates/nemesis-ai/src/legs.rs
+index 190f934..432b0b7 100644
+--- a/crates/nemesis-ai/src/legs.rs
++++ b/crates/nemesis-ai/src/legs.rs
+@@ -834,9 +834,7 @@ impl LegExecutor {
+ 
+     /// The seated agent is fighting (round BOT-45): a crew that stops to fight is not stuck, so the stall window
+     /// starts again. MP_005 live: crews boarded, stopped to shoot and were all out 15 s later.
+-    pub fn hold_for_fight(&mut self) {
+-        self.stall_window = None;
+-    }
++    pub fn hold_for_fight(&mut self) {}
+ 
+     /// Whether the agent's vehicle moved less than `ride_stall_m` over the last `ride_stall_ticks` while the agent
+     /// sat on a vehicle leg (not boarding, getting out or falling).

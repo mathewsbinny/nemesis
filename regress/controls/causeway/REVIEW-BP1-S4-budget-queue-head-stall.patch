@@ -1,0 +1,12 @@
+diff --git a/crates/causeway-nemesis/src/lib.rs b/crates/causeway-nemesis/src/lib.rs
+index ea72d0d..c701abf 100644
+--- a/crates/causeway-nemesis/src/lib.rs
++++ b/crates/causeway-nemesis/src/lib.rs
+@@ -1494,7 +1494,6 @@ impl NavWorld for CausewayNav {
+         // Review BP1 S4 / S5: an agent answered (a plan, a failure, from memory or not) stops waiting for the budget;
+         // its earlier plans are released unless the answer is a deferral (it follows them meanwhile).
+         if r != Err(PlanError::WorkLimit) {
+-            self.waiting.remove(&agent);
+             self.pending.remove(&agent);
+             if r.is_err() {
+                 self.release_agent_plans(agent);

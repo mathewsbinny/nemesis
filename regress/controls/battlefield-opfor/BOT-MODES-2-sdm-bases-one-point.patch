@@ -1,0 +1,13 @@
+diff --git a/crates/opfor-bots/src/opfor_nemesis.rs b/crates/opfor-bots/src/opfor_nemesis.rs
+index 0ec3c19..76e9472 100644
+--- a/crates/opfor-bots/src/opfor_nemesis.rs
++++ b/crates/opfor-bots/src/opfor_nemesis.rs
+@@ -1698,7 +1698,7 @@ impl OpforNemesisAdapter {
+         // a 3,328-byte infantry pathdata.hpd (NAM_MP_002CQ: 13 nodes, 12 edges, every flag off it); planned on it,
+         // live-train-2's bots never left their spawn. Real levels have thousands (BFBC2 / BF1943 / BFBC1: 1,251 to
+         // 490,040 infantry nodes in the live logs), so below MIN_ROUTE_NODES the flat grid is used instead.
+-        let min_nodes = self.min_route_nodes;
++        let min_nodes = self.min_route_nodes.min(1);
+         let layers: Vec<(&HpdRouteGraph, HpdLayer)> = self
+             .hpd_layers
+             .iter()

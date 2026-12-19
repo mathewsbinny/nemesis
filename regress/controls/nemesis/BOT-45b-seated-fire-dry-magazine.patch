@@ -1,0 +1,13 @@
+diff --git a/crates/nemesis-ai/src/motor.rs b/crates/nemesis-ai/src/motor.rs
+index 9198e8d..684b1f6 100644
+--- a/crates/nemesis-ai/src/motor.rs
++++ b/crates/nemesis-ai/src/motor.rs
+@@ -913,7 +913,7 @@ impl WeaponTracker {
+     /// this tracker counted, never refilled (a reload ends only on a new reading), so a seated bot never fired
+     /// again. Back to the default model, loaded, until the next reading.
+     pub fn forget_game(&mut self) {
+-        if self.game.take().is_some() {
++        if self.game.is_some() && false {
+             self.ammo_in_mag = self.mag_capacity;
+             self.reload_ticks_remaining = 0;
+         }
