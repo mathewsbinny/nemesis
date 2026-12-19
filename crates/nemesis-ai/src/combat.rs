@@ -317,6 +317,10 @@ pub struct NavAgentStatus {
 pub const CEILING_LOOKAHEAD_M: f32 = 0.8;
 /// The spacing of those looks, metres.
 pub const CEILING_STEP_M: f32 = 0.2;
+/// A faster bot looks as far as it moves in this long (a stand-to-crouch change) plus [`CEILING_BODY_M`], seconds.
+pub const CEILING_LEAD_S: f32 = 0.25;
+/// A soldier's body radius, metres (its shoulder meets the edge before its centre does).
+pub const CEILING_BODY_M: f32 = 0.4;
 
 /// The lower of two postures (prone below crouch below stand).
 fn lower_posture(a: NavPosture, b: NavPosture) -> NavPosture {
@@ -3149,6 +3153,11 @@ impl AgentController for TacticalAgentManager {
                 Some(w) => w.nearest(q, LocomotionDomain::Foot, 1.5),
                 None => Some(q),
             };
+            // and walked to straight from the point's own floor (review BP4 SF2: not past a thin wall)
+            let clear = |a: Vec3, b: Vec3| match nw {
+                Some(w) => w.raycast(a, b, LocomotionDomain::Foot).is_none(),
+                None => true,
+            };
             self.use_board.step_on(
                 &UseSeeker {
                     agent: agent.agent_id,
@@ -3160,6 +3169,7 @@ impl AgentController for TacticalAgentManager {
                 },
                 self.clock_s,
                 &ground,
+                &clear,
             )
         } else {
             None
@@ -3945,15 +3955,21 @@ impl AgentController for TacticalAgentManager {
         // no room to stand (the backend's crouch-only and prone-only places), it crouches (goes prone) and does not
         // sprint; standing, a soldier stops at the ceiling's edge (MP_012GR: the only way from the east to M-COM 106
         // is a crouch-high gap, and attackers stood at its mouth until their claims ran out).
+        // Not on a jump (a stuck escape's or a ledge's: the jump goes up, a crouch would cancel it; review BP4 N2).
         if domain == LocomotionDomain::Foot
             && !in_vehicle
+            && !intents.locomotion.jump
             && let Some(w) = self.nav_world.as_deref()
         {
-            // under the bot, then every CEILING_STEP_M ahead (a crouch-high gap can be a wall's thickness wide)
+            // under the bot, then every CEILING_STEP_M ahead (a crouch-high gap can be a wall's thickness wide), as
+            // far as it covers in CEILING_LEAD_S plus its body's radius, at least CEILING_LOOKAHEAD_M (review BP4 N1:
+            // a sprinter is down before its shoulder reaches the edge)
             let d = intents.locomotion.move_dir;
             let dir = Vec3::new(d.x, d.y, 0.0).normalize_or_zero();
-            let steps = if intents.locomotion.desired_speed > 0.1 && dir.length_sq() > 0.5 {
-                (CEILING_LOOKAHEAD_M / CEILING_STEP_M).round() as usize
+            let speed = intents.locomotion.desired_speed;
+            let steps = if speed > 0.1 && dir.length_sq() > 0.5 {
+                let reach = CEILING_LOOKAHEAD_M.max(speed * CEILING_LEAD_S + CEILING_BODY_M);
+                (reach / CEILING_STEP_M).ceil() as usize
             } else {
                 0
             };

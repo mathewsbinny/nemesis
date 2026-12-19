@@ -81,9 +81,24 @@ impl NavWorld for GapWorld {
     }
 }
 
-/// One bot walks from x = -15 to x = 15 through the gap: (ticks it was inside the gap, of those with `flag` in its
-/// command, ticks well clear of the gap with `flag`, the furthest x it reached).
-fn walk(need: NavPosture, flag: ActionFlags) -> (u32, u32, u32, f32) {
+/// What one bot's walk from x = -15 to x = 15 through the gap showed.
+#[derive(Default, Debug)]
+struct Walk {
+    /// Ticks inside the gap, and of those with the flag.
+    inside: u32,
+    inside_flag: u32,
+    /// Ticks in the 0.4 m before the gap (the look-ahead's reach), and of those with the flag.
+    before: u32,
+    before_flag: u32,
+    /// Ticks well clear of the gap with the flag.
+    clear_flag: u32,
+    /// Ticks sprinting inside or just before the gap, and well clear of it.
+    sprint_near: u32,
+    sprint_clear: u32,
+    max_x: f32,
+}
+
+fn walk(need: NavPosture, flag: ActionFlags) -> Walk {
     let bounds = Aabb::new(Vec3::new(-50.0, -50.0, 0.0), Vec3::new(50.0, 50.0, 5.0));
     let mut a = SimArena::new(bounds, 1.0 / 30.0);
     let bot = a.spawn_entity(
@@ -107,59 +122,84 @@ fn walk(need: NavPosture, flag: ActionFlags) -> (u32, u32, u32, f32) {
     );
     m.set_nav_world(Box::new(GapWorld::new(0.0, 1.0, need)));
     m.set_objective(bot.index(), Vec3::new(15.0, 0.0, GROUND_Z));
-    let (mut inside, mut inside_flag, mut clear_flag, mut max_x) = (0, 0, 0, f32::MIN);
+    let mut w = Walk {
+        max_x: f32::MIN,
+        ..Walk::default()
+    };
     for t in 1..=900 {
         let input = a.build_step_input(Tick(t));
         let o = rt.step(&input, &mut m);
         let x = a.entity(bot).expect("bot").transform.position.x;
-        max_x = max_x.max(x);
+        w.max_x = w.max_x.max(x);
         if let Some(c) = o.commands.iter().find(|c| c.entity_id == bot) {
-            let on = c.actions.contains(flag);
+            let on = u32::from(c.actions.contains(flag));
+            let sprint = u32::from(c.actions.contains(ActionFlags::SPRINT));
             if (0.0..=1.0).contains(&x) {
-                inside += 1;
-                inside_flag += u32::from(on);
-            } else if !(-3.0..=3.0).contains(&x) {
-                clear_flag += u32::from(on);
+                w.inside += 1;
+                w.inside_flag += on;
+                w.sprint_near += sprint;
+            } else if (-0.4..0.0).contains(&x) {
+                w.before += 1;
+                w.before_flag += on;
+                w.sprint_near += sprint;
+            } else if !(-3.0..=4.0).contains(&x) {
+                w.clear_flag += on;
+                w.sprint_clear += sprint;
             }
         }
         a.apply_step_output(&o);
     }
-    (inside, inside_flag, clear_flag, max_x)
+    w
 }
 
 #[test]
 fn a_bot_crouches_through_a_crouch_high_gap_and_stands_clear_of_it() {
-    let (inside, crouched, clear, max_x) = walk(NavPosture::Crouch, ActionFlags::CROUCH);
-    assert!(
-        max_x > 10.0,
-        "the bot did not get through (furthest x {max_x})"
-    );
-    assert!(inside >= 3, "only {inside} ticks inside the gap");
+    let w = walk(NavPosture::Crouch, ActionFlags::CROUCH);
+    assert!(w.max_x > 10.0, "the bot did not get through: {w:?}");
+    assert!(w.inside >= 3, "too few ticks inside the gap: {w:?}");
+    assert_eq!(w.inside_flag, w.inside, "not crouched in the gap: {w:?}");
+    // the look-ahead: down before it reaches the edge
+    assert!(w.before >= 1, "no tick just before the gap: {w:?}");
     assert_eq!(
-        crouched, inside,
-        "{crouched} of {inside} ticks in the gap crouched"
+        w.before_flag, w.before,
+        "not crouched just before the gap: {w:?}"
     );
-    assert_eq!(clear, 0, "{clear} ticks crouched well clear of the gap");
+    assert_eq!(w.clear_flag, 0, "crouched well clear of the gap: {w:?}");
+}
+
+#[test]
+fn a_bot_does_not_sprint_into_a_low_gap() {
+    let open = walk(NavPosture::Stand, ActionFlags::CROUCH);
+    let low = walk(NavPosture::Crouch, ActionFlags::CROUCH);
+    // it sprints on this walk where nothing is low (else the test shows nothing) ...
+    assert!(
+        open.sprint_near > 0 && open.sprint_clear > 0,
+        "no sprint on the open walk: {open:?}"
+    );
+    // ... and not at or under the low ceiling
+    assert_eq!(low.sprint_near, 0, "sprinted into the gap: {low:?}");
+    assert!(low.sprint_clear > 0, "{low:?}");
 }
 
 #[test]
 fn a_bot_goes_prone_through_a_prone_high_gap() {
-    let (inside, prone, _, max_x) = walk(NavPosture::Prone, ActionFlags::PRONE);
-    assert!(
-        max_x > 10.0,
-        "the bot did not get through (furthest x {max_x})"
+    let w = walk(NavPosture::Prone, ActionFlags::PRONE);
+    assert!(w.max_x > 10.0, "the bot did not get through: {w:?}");
+    assert!(w.inside >= 3, "too few ticks inside the gap: {w:?}");
+    assert_eq!(w.inside_flag, w.inside, "not prone in the gap: {w:?}");
+    assert_eq!(
+        w.before_flag, w.before,
+        "not prone just before the gap: {w:?}"
     );
-    assert!(inside >= 3, "only {inside} ticks inside the gap");
-    assert_eq!(prone, inside, "{prone} of {inside} ticks in the gap prone");
 }
 
 #[test]
 fn a_standing_height_world_leaves_the_bot_standing() {
-    let (inside, crouched, clear, _) = walk(NavPosture::Stand, ActionFlags::CROUCH);
-    assert!(inside >= 3, "only {inside} ticks inside the gap");
+    let w = walk(NavPosture::Stand, ActionFlags::CROUCH);
+    assert!(w.inside >= 3, "too few ticks inside the gap: {w:?}");
     assert_eq!(
-        crouched + clear,
+        w.inside_flag + w.before_flag + w.clear_flag,
         0,
-        "the bot crouched with nothing low over it"
+        "crouched with nothing low over it: {w:?}"
     );
 }
