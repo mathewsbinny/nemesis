@@ -435,7 +435,7 @@ pub fn low_ceiling_mcom() -> Outcome {
     );
     o.at_least("arms", f64::from(rush_of(&h).map_or(0, |r| r.arms)), 1.0)
         .at_most("armed_after_s", f64::from(armed_at), 120.0)
-        .at_most("ceiling_stops", f64::from(r.ceiling_stops), 30.0)
+        .equal("ceiling_stops", f64::from(r.ceiling_stops), 0.0)
         .equal("jump_and_crouch_ticks", f64::from(jump_crouch), 0.0);
     o.rounds.push(r);
     o

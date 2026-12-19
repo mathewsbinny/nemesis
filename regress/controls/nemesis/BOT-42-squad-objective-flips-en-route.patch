@@ -1,13 +1,13 @@
 diff --git a/crates/nemesis-ai/src/game_squad.rs b/crates/nemesis-ai/src/game_squad.rs
-index 34412ea..2fcc396 100644
+index 34412ea..cbbdae2 100644
 --- a/crates/nemesis-ai/src/game_squad.rs
 +++ b/crates/nemesis-ai/src/game_squad.rs
-@@ -744,7 +744,7 @@ impl GameSquads {
-                         || urgent
-                         || (!urgent_held
-                             && now_s - o.since_s >= cfg.hysteresis_s
--                            && !ctx.keeps(
-+                            && !false && !ctx.keeps(
-                                 &cfg,
-                                 ctx.squad_positions.get(&s.squad).copied(),
-                                 &o,
+@@ -235,7 +235,7 @@ impl PlanContext {
+         want: &PlannedMission,
+         now_s: f32,
+     ) -> bool {
+-        if self.zone_scores.is_empty() || now_s - current.since_s >= cfg.commit_max_s {
++        if true || self.zone_scores.is_empty() || now_s - current.since_s >= cfg.commit_max_s {
+             return false;
+         }
+         let Some(pos) = squad_pos else { return false };

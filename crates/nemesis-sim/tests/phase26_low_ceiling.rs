@@ -25,6 +25,8 @@ struct GapWorld {
     x0: f32,
     x1: f32,
     need: NavPosture,
+    /// A ledge jump (`WaypointAction::JumpUp`) from the route's waypoint nearest this x (review BP4 N2).
+    jump_at: Option<f32>,
 }
 
 impl GapWorld {
@@ -45,6 +47,7 @@ impl GapWorld {
             x0,
             x1,
             need,
+            jump_at: None,
         }
     }
 }
@@ -69,7 +72,17 @@ impl NavWorld for GapWorld {
         req: &nemesis_nav::NavPlanRequest,
         cost: &dyn CostOverlay,
     ) -> Result<nemesis_nav::NavPlan, nemesis_nav::PlanError> {
-        nemesis_nav::BackendWorld::new(self.graph.clone()).plan(req, cost)
+        let mut plan = nemesis_nav::BackendWorld::new(self.graph.clone()).plan(req, cost)?;
+        if let Some(x) = self.jump_at
+            && let Some(leg) = plan.legs.first_mut()
+            && let Some(w) = leg
+                .points
+                .iter_mut()
+                .min_by(|a, b| (a.pos.x - x).abs().total_cmp(&(b.pos.x - x).abs()))
+        {
+            w.action = nemesis_nav::WaypointAction::JumpUp;
+        }
+        Ok(plan)
     }
 
     fn posture_at(&self, point: Vec3, _domain: LocomotionDomain) -> NavPosture {
@@ -96,11 +109,28 @@ struct Walk {
     sprint_near: u32,
     sprint_clear: u32,
     max_x: f32,
+    /// Moves the arena's ceiling refused (body kinematics on: a soldier still standing at the edge).
+    ceiling_stops: u32,
+    /// Ticks with the jump input, and of those also crouched.
+    jump: u32,
+    jump_crouch: u32,
 }
 
 fn walk(need: NavPosture, flag: ActionFlags) -> Walk {
+    walk_with(need, flag, false, None)
+}
+
+/// [`walk`] with the arena's stance kinematics and the gap as a real ceiling (`body`), and a ledge jump.
+fn walk_with(need: NavPosture, flag: ActionFlags, body: bool, jump_at: Option<f32>) -> Walk {
     let bounds = Aabb::new(Vec3::new(-50.0, -50.0, 0.0), Vec3::new(50.0, 50.0, 5.0));
     let mut a = SimArena::new(bounds, 1.0 / 30.0);
+    if body {
+        a = a.with_body(nemesis_sim::BodyTuning::default());
+        a.add_ceiling(
+            Aabb::new(Vec3::new(0.0, -3.0, -10.0), Vec3::new(1.0, 3.0, 10.0)),
+            need,
+        );
+    }
     let bot = a.spawn_entity(
         FactionId(1),
         LocomotionDomain::Foot,
@@ -120,7 +150,10 @@ fn walk(need: NavPosture, flag: ActionFlags) -> Walk {
         SensorConfig::default(),
         TelemetryMask::NONE,
     );
-    m.set_nav_world(Box::new(GapWorld::new(0.0, 1.0, need)));
+    m.set_nav_world(Box::new(GapWorld {
+        jump_at,
+        ..GapWorld::new(0.0, 1.0, need)
+    }));
     m.set_objective(bot.index(), Vec3::new(15.0, 0.0, GROUND_Z));
     let mut w = Walk {
         max_x: f32::MIN,
@@ -134,6 +167,10 @@ fn walk(need: NavPosture, flag: ActionFlags) -> Walk {
         if let Some(c) = o.commands.iter().find(|c| c.entity_id == bot) {
             let on = u32::from(c.actions.contains(flag));
             let sprint = u32::from(c.actions.contains(ActionFlags::SPRINT));
+            if c.actions.contains(ActionFlags::JUMP) {
+                w.jump += 1;
+                w.jump_crouch += u32::from(c.actions.contains(ActionFlags::CROUCH));
+            }
             if (0.0..=1.0).contains(&x) {
                 w.inside += 1;
                 w.inside_flag += on;
@@ -149,6 +186,7 @@ fn walk(need: NavPosture, flag: ActionFlags) -> Walk {
         }
         a.apply_step_output(&o);
     }
+    w.ceiling_stops = a.ceiling_stops;
     w
 }
 
@@ -179,6 +217,29 @@ fn a_bot_does_not_sprint_into_a_low_gap() {
     // ... and not at or under the low ceiling
     assert_eq!(low.sprint_near, 0, "sprinted into the gap: {low:?}");
     assert!(low.sprint_clear > 0, "{low:?}");
+}
+
+/// Review BP4 N1: with stance kinematics (a crouch takes 0.25 s) a sprinter must be down before its shoulder
+/// reaches the gap: the look-ahead grows with the speed. At 0.8 m alone a 7 m/s sprinter met the ceiling standing.
+#[test]
+fn a_sprinter_is_crouched_before_it_reaches_the_ceiling() {
+    let open = walk_with(NavPosture::Stand, ActionFlags::CROUCH, true, None);
+    assert!(
+        open.sprint_clear > 0,
+        "no sprint on the open walk: {open:?}"
+    );
+    let w = walk_with(NavPosture::Crouch, ActionFlags::CROUCH, true, None);
+    assert!(w.max_x > 10.0, "the bot did not get through: {w:?}");
+    assert_eq!(w.ceiling_stops, 0, "stood at the ceiling's edge: {w:?}");
+}
+
+/// Review BP4 N2: a ledge jump under a crouch-high place is not cancelled by the crouch (the jump goes up; the
+/// posture waits until it is done).
+#[test]
+fn a_jump_under_a_low_ceiling_is_not_crouched() {
+    let w = walk_with(NavPosture::Crouch, ActionFlags::CROUCH, false, Some(0.5));
+    assert!(w.jump > 0, "no jump on the route: {w:?}");
+    assert_eq!(w.jump_crouch, 0, "crouched on a jump: {w:?}");
 }
 
 #[test]

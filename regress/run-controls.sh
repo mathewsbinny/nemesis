@@ -12,7 +12,7 @@
 #
 # Checkouts: NEMESIS_DIR (default: this repository), CAUSEWAY_DIR, BFO_DIR (battlefield-opfor). A repo whose
 # directory is not set is skipped with a note. Each checkout's files touched by a patch must be clean.
-# A control run builds the repo's tests once per bug; give cargo a target folder of its own (CARGO_TARGET_DIR).
+# CONTROLS_LOGS=<dir> keeps each run's cargo log there. A control run builds the repo's tests once per bug; give cargo a target folder of its own (CARGO_TARGET_DIR).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 NEMESIS_DIR=${NEMESIS_DIR:-$(cd "$here/.." && pwd)}
@@ -39,7 +39,7 @@ dir_of() {
   esac
 }
 fails=0; runs=0; skipped=0
-logdir=$(mktemp -d)
+logdir=${CONTROLS_LOGS:-$(mktemp -d)}; mkdir -p "$logdir"
 while IFS=$'\t' read -r id repo status fixes scenarios cmd; do
   case "$id" in ''|'#'*) continue ;; esac
   [ -n "$only_repo" ] && [ "$repo" != "$only_repo" ] && continue
@@ -76,6 +76,6 @@ while IFS=$'\t' read -r id repo status fixes scenarios cmd; do
       "$id" "$repo" "$verdict" "$rc" "${failed% }" "$evidence" >> "$out"
   fi
 done < "$here/bugs.tsv"
-rm -rf "$logdir"
+[ -n "${CONTROLS_LOGS:-}" ] || rm -rf "$logdir"
 echo "controls: $runs run, $fails failed, $skipped skipped (repo checkout not given)"
 [ $fails -eq 0 ]
